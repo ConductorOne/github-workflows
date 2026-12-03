@@ -159,6 +159,33 @@ the PR description, and paired with documentation updates.
   The SDK should drive pagination one page at a time for checkpointing, rate limits, and cancellation.
   Client methods should accept a token or cursor and return one page.
 - F3: Do not silently continue after API or parsing errors that affect synced data.
+- F4: Do not work around baton-sdk behavior in the connector. baton-sdk is the source of truth
+  for how sync, provisioning and errors behave. When the SDK gets something wrong, fix the SDK
+  and bump connectors to it. F4 covers the diff, any fix you would suggest, and changes that
+  earlier reviews asked for. Typical cases:
+  - Re-coding or wrapping an error only to change how the SDK classifies it (fail or warn,
+    retry or stop).
+  - Rewriting an SDK check, retry, pagination guard or annotation merge in the connector.
+  - Re-validating what the SDK or C1 already validates or reports, such as
+    `AccountCreationSchema` field types, or filtering emitted data so that an SDK
+    ingest-invariant warning never fires.
+
+  Before you flag or suggest such a change, check baton-sdk releases:
+  1. Read the pinned version from `go.mod`, or from its `replace`.
+  2. List newer releases with `gh api repos/ConductorOne/baton-sdk/releases`.
+  3. See what changed with `gh api repos/ConductorOne/baton-sdk/compare/<pinned>...<latest>`.
+  4. Read the code at the tag with `gh api "repos/ConductorOne/baton-sdk/contents/<path>?ref=<tag>"`.
+
+  What to report:
+  - If the pinned SDK already handles the case, the workaround is redundant: say so.
+  - If a later release handles it, the fix is the baton-sdk bump.
+  - If no release handles it, the fix is a baton-sdk issue or PR. A connector stopgap is
+    acceptable only if it links that issue or PR.
+
+  Name the pinned version, the release and the SDK change in your comment. Never suggest a
+  connector-side workaround of SDK behavior without this check. F4 does not cover vendor
+  facts the SDK cannot know, such as what a vendor's status code means (R7) or how it
+  paginates.
 
 ### Config And Dependencies
 
@@ -188,6 +215,7 @@ Do not flag these patterns without clear repo-specific evidence:
 | No ActiveSync annotations in List calls | Middleware adds them automatically |
 | `StaticEntitlements` passing nil resource | The SDK associates them with resources at sync time |
 | `GrantAlreadyExists`/`GrantAlreadyRevoked` without merging other annotations | This is standard convention |
+| A root `List` (no parent resource) returning the client's `NotFound` unchanged | From baton-sdk v0.48.0 the SDK fails the sync on it (`isActionWarning` in `pkg/sync/parallel_syncer.go`). Do not ask for a re-code; on an older SDK the fix is the bump (F4) |
 
 ### Top Bug Detection Patterns
 
@@ -212,6 +240,7 @@ the full `gh pr diff`, not only the incremental artifact:
 - Every added, updated, or removed module matches the code changes; flag unexplained or
   unrelated additions.
 - New dependencies are justified by the changed code; removed dependencies are no longer needed.
-- The connector is on a recent enough baton-sdk version for the behavior it relies on.
+- The connector is on a recent enough baton-sdk version for the behavior it relies on or works
+  around (F4).
 - SDK version bumps do not unintentionally widen or narrow connector behavior; treat
   behavior-changing bumps as a correctness finding, not a silent pass.
