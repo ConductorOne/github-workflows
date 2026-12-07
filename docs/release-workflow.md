@@ -431,7 +431,7 @@ The action checks out the exact source object, checks its Go requirement, and
 requires `GOFLAGS=-mod=readonly`, `GOPROXY=https://proxy.golang.org` and
 `GOSUMDB=sum.golang.org`. It records the resulting binary's SHA256.
 
-Cosign v2.5.2 is installed by
+Cosign v2.6.6 is installed by
 `sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac`.
 That action verifies its bootstrap binary against hashes embedded in the
 pinned action and verifies other requested versions by signature. The

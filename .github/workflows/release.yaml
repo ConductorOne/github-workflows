@@ -462,7 +462,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
 
       - name: Calculate S3 directory
         id: s3-directory
@@ -824,7 +824,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
 
       - name: Generate configs for Windows
         working-directory: _workflows
@@ -1071,7 +1071,7 @@ jobs:
         if: inputs.docker == true
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
 
       - name: Generate configs for Docker OCI
         if: inputs.docker == true
@@ -1361,7 +1361,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
@@ -1749,7 +1749,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
 
       # Pull-only role: authenticated pulls are not subject to Public ECR's
       # anonymous rate limit, which shared runner addresses exhaust.
