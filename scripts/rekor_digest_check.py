@@ -216,14 +216,14 @@ def main():
         for entry in entries:
             try:
                 rows.append(evaluate(entry, state, now, cached_get))
-            except (URLError, KeyError, ValueError) as error:
+            except URLError as error:
                 identity = entry.get("identity", {})
                 rows.append({"uuid": entry["uuid"], "log_index": entry["index"],
                              "san": identity.get("subjectAlternativeName"), "repository": identity.get("sourceRepositoryURI"),
                              "run_uri": identity.get("runInvocationURI"), "subject_digest": entry.get("digest"),
                              "run_identity_match": "UNKNOWN", "artifact_authorized": "UNKNOWN",
                              "status": "UNKNOWN", "reason": f"lookup unavailable: {error}"})
-                lookup_failed |= isinstance(error, URLError)
+                lookup_failed = True
     state["checkpoint"] = progress
     retry = {row["uuid"] for row in rows if row["status"] in {"PENDING", "MONITOR-ERROR"}
              or (row["status"] == "UNKNOWN" and "unavailable" in row["reason"]

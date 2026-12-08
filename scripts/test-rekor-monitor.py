@@ -274,11 +274,15 @@ class MonitorTest(unittest.TestCase):
         for error in (URLError("fixture offline"), KeyError("fixture missing field"), ValueError("fixture malformed JSON")):
             def broken(url):
                 raise error
-            code, row, state = self.adapter_lookup(broken)
-            self.assertEqual(code, 1 if isinstance(error, URLError) else 0)
-            self.assertEqual(row["status"], "UNKNOWN")
-            self.assertIn(str(error), row["reason"])
-            self.assertEqual(state["pending"][0]["UUID"], "fixture")
+            if isinstance(error, URLError):
+                code, row, state = self.adapter_lookup(broken)
+                self.assertEqual(code, 1)
+                self.assertEqual(row["status"], "UNKNOWN")
+                self.assertIn(str(error), row["reason"])
+                self.assertEqual(state["pending"][0]["UUID"], "fixture")
+            else:
+                with self.assertRaises(type(error)):
+                    self.adapter_lookup(broken)
 
     def test_fulcio_preflight_runs_with_zero_observations_and_propagates_failure(self):
         workflow = json.loads(subprocess.check_output(["yq", ".", str(ROOT / ".github/workflows/rekor-monitor.yaml")], text=True))
