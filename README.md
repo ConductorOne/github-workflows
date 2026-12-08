@@ -56,6 +56,9 @@ jobs:
   release:
     permissions:
       contents: write
+      id-token: write
+      actions: read
+      checks: read
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -110,6 +113,9 @@ jobs:
   release:
     permissions:
       contents: write
+      id-token: write
+      actions: read
+      checks: read
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -158,6 +164,9 @@ jobs:
   release:
     permissions:
       contents: write
+      id-token: write
+      actions: read
+      checks: read
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -383,5 +392,8 @@ To test changes, point a connector at your branch:
 ```yaml
 permissions:
   contents: write
+  id-token: write
+  actions: read
+  checks: read
 uses: ConductorOne/github-workflows/.github/workflows/release.yaml@my-branch
 ```
