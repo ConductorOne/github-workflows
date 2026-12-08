@@ -3,6 +3,7 @@
 #
 # Usage: validate-release-artifacts.sh ORG/REPO VERSION [RELEASE_STORAGE_NAME]
 # Example: validate-release-artifacts.sh ConductorOne/baton-github-test v0.1.102
+# EXPECTED_REPOSITORY defaults to ORG/REPO; workflows pass github.repository.
 #
 # Validates:
 # - Manifest structure and required fields
@@ -54,6 +55,14 @@ if [[ -z "$ORG" || -z "$REPO" || "$ORG" == "$ORG_REPO" ]]; then
   exit 1
 fi
 
+# This is the caller/source repository, not the shared signing workflow repo
+# and not a release_storage_name alias. Never derive it from the manifest.
+EXPECTED_REPOSITORY="${EXPECTED_REPOSITORY:-$ORG_REPO}"
+if [[ ! "$EXPECTED_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+  echo "EXPECTED_REPOSITORY must be in owner/name form, got: $EXPECTED_REPOSITORY" >&2
+  exit 1
+fi
+
 RELEASE_TARGET_NAME_REGEX='^[a-z][a-z0-9-]{0,99}$'
 RELEASE_STORAGE_NAME="${3:-$REPO}"
 if [[ ! "$RELEASE_STORAGE_NAME" =~ $RELEASE_TARGET_NAME_REGEX ]]; then
@@ -99,7 +108,7 @@ verify_with_retry() {
   local attempt=1
   local delay=$((10#$COSIGN_VERIFY_DELAY))
   while :; do
-    if cosign "$@" > /dev/null 2> "$COSIGN_STDERR"; then
+    if cosign "$@" --certificate-github-workflow-repository "$EXPECTED_REPOSITORY" > /dev/null 2> "$COSIGN_STDERR"; then
       if [[ $attempt -gt 1 ]]; then
         info "$label: verified on attempt $attempt of $COSIGN_VERIFY_ATTEMPTS"
       fi
@@ -123,7 +132,7 @@ fail_verify() {
 }
 
 # Certificate identity pattern for cosign verification
-CERT_IDENTITY_REGEXP='https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*'
+CERT_IDENTITY_REGEXP='^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$'
 CERT_OIDC_ISSUER='https://token.actions.githubusercontent.com'
 
 echo ""
@@ -184,14 +193,30 @@ for platform in $(echo "$MANIFEST" | jq -r '.assets | keys[]'); do
     continue
   fi
   
-  # Check binary signature (.sig + .cert files)
-  SIG_FILE="${HREF}.sig"
-  CERT_FILE="${HREF}.cert"
-  if curl -sfL "$SIG_FILE" -o "$TEMP_DIR/${FILENAME}.sig" 2>/dev/null && \
-     curl -sfL "$CERT_FILE" -o "$TEMP_DIR/${FILENAME}.cert" 2>/dev/null; then
+  # The manifest chooses the signature form. A declared bundle must verify;
+  # missing/invalid bundles never fall back to a detached pair.
+  SIG_FILE=$(echo "$MANIFEST" | jq -r ".assets[\"$platform\"].signatureHref // empty")
+  CERT_FILE=$(echo "$MANIFEST" | jq -r ".assets[\"$platform\"].certificateHref // empty")
+  SIGNATURE_ARGS=()
+  if [[ "$SIG_FILE" == *.sigstore.json ]]; then
+    if curl -sfL "$SIG_FILE" -o "$TEMP_DIR/${FILENAME}.sigstore.json" 2>/dev/null; then
+      SIGNATURE_ARGS=(--bundle "$TEMP_DIR/${FILENAME}.sigstore.json")
+    else
+      fail "Binary signature bundle missing: $platform ($SIG_FILE)"
+    fi
+  elif [[ "$SIG_FILE" == *.sig && -n "$CERT_FILE" ]]; then
+    if curl -sfL "$SIG_FILE" -o "$TEMP_DIR/${FILENAME}.sig" 2>/dev/null && \
+       curl -sfL "$CERT_FILE" -o "$TEMP_DIR/${FILENAME}.cert" 2>/dev/null; then
+      SIGNATURE_ARGS=(--signature "$TEMP_DIR/${FILENAME}.sig" --certificate "$TEMP_DIR/${FILENAME}.cert")
+    else
+      fail "Binary signature files missing: $platform (.sig or .cert)"
+    fi
+  else
+    fail "Missing or unsupported signature reference: $platform"
+  fi
+  if [[ ${#SIGNATURE_ARGS[@]} -gt 0 ]]; then
     if verify_with_retry "binary signature $platform" verify-blob \
-      --signature "$TEMP_DIR/${FILENAME}.sig" \
-      --certificate "$TEMP_DIR/${FILENAME}.cert" \
+      "${SIGNATURE_ARGS[@]}" \
       --certificate-oidc-issuer "$CERT_OIDC_ISSUER" \
       --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
       "$TEMP_DIR/$FILENAME"; then
@@ -199,8 +224,6 @@ for platform in $(echo "$MANIFEST" | jq -r '.assets | keys[]'); do
     else
       fail_verify "Binary signature verification failed: $platform"
     fi
-  else
-    fail "Binary signature files missing: $platform (.sig or .cert)"
   fi
 
   # Check provenance attestation

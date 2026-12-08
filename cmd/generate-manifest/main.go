@@ -109,13 +109,12 @@ func main() {
 
 		href := fmt.Sprintf("%s/%s", strings.TrimSuffix(baseURL, "/"), filename)
 		builder := pb.Asset_builder{
-			Filename:        &filename,
-			MediaType:       &pattern.mediaType,
-			SizeBytes:       &size,
-			Sha256:          &sha256Hash,
-			Href:            &href,
-			SignatureHref:   stringPtr(href + ".sig"),
-			CertificateHref: stringPtr(href + ".cert"),
+			Filename:      &filename,
+			MediaType:     &pattern.mediaType,
+			SizeBytes:     &size,
+			Sha256:        &sha256Hash,
+			Href:          &href,
+			SignatureHref: stringPtr(href + ".sigstore.json"),
 		}
 
 		// Check for provenance attestation bundle

@@ -77,12 +77,12 @@ signs:
     ids:
       - linux-archive
       - darwin-archive
-    certificate: "{{ .Env.artifact }}.cert"
+    signature: "{{ .Env.artifact }}.sigstore.json"
     args:
       - "sign-blob"
       - "--yes"
-      - "--output-signature={{ .Env.signature }}"
-      - "--output-certificate={{ .Env.certificate }}"
+      - "--bundle={{ .Env.signature }}"
+      - "--new-bundle-format"
       - "{{ .Env.artifact }}"
     env:
       - COSIGN_EXPERIMENTAL=1
