@@ -759,7 +759,7 @@ function Invoke-WebRequest {
                     if "verify-release-checkout.sh" in step.get("run", ""):
                         self.assertEqual(step["env"]["EXPECTED_COMMIT"], "${{ github.sha }}")
                     if "cosign-installer@" in step.get("uses", ""):
-                        self.assertEqual(step["with"]["cosign-release"], "v2.5.2")
+                        self.assertEqual(step["with"]["cosign-release"], "v2.6.6")
                         self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
                 ids = [step["id"] for step in steps if "id" in step]
                 self.assertEqual(len(ids), len(set(ids)))
