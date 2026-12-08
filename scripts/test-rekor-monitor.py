@@ -270,6 +270,37 @@ class MonitorTest(unittest.TestCase):
         code, row, _ = self.adapter_lookup(missing_run)
         self.assertEqual((code, row["status"]), (1, "ANOMALY"))
 
+    def test_malformed_lookup_response_fails_process_at_any_age(self):
+        """A malformed lookup response (KeyError/ValueError) must fail the process, not become UNKNOWN."""
+        for error_type in ("KeyError", "ValueError"):
+            for age in (0, monitor.WINDOW + 1):
+                with self.subTest(error_type=error_type, age=age):
+                    with tempfile.TemporaryDirectory() as directory:
+                        directory = Path(directory)
+                        (directory / "checkpoint.txt").write_text("origin\n10\nroot\n")
+                        (directory / "reconciliation.json").write_text(json.dumps({"first_seen": {"fixture": NOW - age}}))
+                        observations = directory / "identities.jsonl"
+                        observations.write_text(json.dumps({"UUID": "fixture", "Index": 42}) + "\n")
+                        helper = directory / "helper"
+                        helper.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps(self.entry)) + ")\n")
+                        helper.chmod(0o755)
+                        # Run the monitor as a subprocess with a fetch that raises the malformed-response error.
+                        runner = directory / "run.py"
+                        runner.write_text(
+                            "import sys, json\n"
+                            "sys.path.insert(0, " + repr(str(ROOT / "scripts")) + ")\n"
+                            "import rekor_digest_check as monitor\n"
+                            "def broken(url):\n"
+                            "    raise " + error_type + "(" + repr("fixture malformed") + ")\n"
+                            "monitor.fetch = broken\n"
+                            "monitor.time.time = lambda: " + repr(NOW) + "\n"
+                            "sys.argv = ['monitor', '--state-dir', " + repr(str(directory)) + ", '--identities', " + repr(str(observations)) + ", '--entry-helper', " + repr(str(helper)) + "]\n"
+                            "monitor.main()\n"
+                        )
+                        result = subprocess.run(["python3", str(runner)], capture_output=True, text=True)
+                        self.assertNotEqual(result.returncode, 0, f"{error_type} at age={age} must fail the process")
+                        self.assertIn(error_type, result.stderr)
+
     def test_lookup_exceptions_still_emit_unknown_rows_and_network_fails(self):
         for error in (URLError("fixture offline"), KeyError("fixture missing field"), ValueError("fixture malformed JSON")):
             def broken(url):
