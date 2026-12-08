@@ -166,11 +166,47 @@ func pool(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-func run(ctx context.Context) error {
-	checkpointPath := flag.String("checkpoint", "monitor-state/checkpoint.txt", "verified monitor checkpoint")
-	rootsPath := flag.String("roots", "tools/rekor-fulcio-roots.pem", "committed Fulcio roots")
-	intermediatesPath := flag.String("intermediates", "tools/rekor-fulcio-intermediates.pem", "committed Fulcio intermediates")
-	flag.Parse()
+func fetchTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
+	options := tuf.DefaultOptions()
+	options.Context = ctx
+	return root.FetchTrustedRootWithOptions(options)
+}
+
+func checkFulcioTrust(trusted *root.TrustedRoot, roots, intermediates *x509.CertPool) error {
+	tufRoots, tufIntermediates := x509.NewCertPool(), x509.NewCertPool()
+	for _, authority := range trusted.FulcioCertificateAuthorities() {
+		fulcio, ok := authority.(*root.FulcioCertificateAuthority)
+		if !ok || fulcio.Root == nil {
+			return errors.New("TUF Fulcio authority lacks a certificate chain")
+		}
+		tufRoots.AddCert(fulcio.Root)
+		for _, cert := range fulcio.Intermediates {
+			tufIntermediates.AddCert(cert)
+		}
+	}
+	// CertPool.Equal compares certificate sets, ignoring PEM formatting,
+	// ordering and duplicates, but not roots/intermediates role differences.
+	if !roots.Equal(tufRoots) || !intermediates.Equal(tufIntermediates) {
+		return errors.New("committed Fulcio certificates differ from TUF; reviewed refresh required")
+	}
+	return nil
+}
+
+func run(ctx context.Context, args []string, fetchRoot func(context.Context) (*root.TrustedRoot, error)) error {
+	preflight := len(args) > 0 && args[0] == "fulcio-preflight"
+	if preflight {
+		args = args[1:]
+	}
+	flags := flag.NewFlagSet("rekor-entry", flag.ContinueOnError)
+	checkpointPath := flags.String("checkpoint", "monitor-state/checkpoint.txt", "verified monitor checkpoint")
+	rootsPath := flags.String("roots", "tools/rekor-fulcio-roots.pem", "committed Fulcio roots")
+	intermediatesPath := flags.String("intermediates", "tools/rekor-fulcio-intermediates.pem", "committed Fulcio intermediates")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected helper arguments")
+	}
 	roots, err := pool(*rootsPath)
 	if err != nil {
 		return err
@@ -178,6 +214,13 @@ func run(ctx context.Context) error {
 	intermediates, err := pool(*intermediatesPath)
 	if err != nil {
 		return err
+	}
+	if preflight {
+		trusted, err := fetchRoot(ctx)
+		if err != nil {
+			return fmt.Errorf("fetch TUF trusted root: %w", err)
+		}
+		return checkFulcioTrust(trusted, roots, intermediates)
 	}
 	savedText, err := os.ReadFile(*checkpointPath)
 	if err != nil {
@@ -187,9 +230,7 @@ func run(ctx context.Context) error {
 	if err := saved.UnmarshalText([]byte(strings.ReplaceAll(strings.TrimSpace(string(savedText)), `\n`, "\n"))); err != nil {
 		return err
 	}
-	tufOptions := tuf.DefaultOptions()
-	tufOptions.Context = ctx
-	trusted, err := root.FetchTrustedRootWithOptions(tufOptions)
+	trusted, err := fetchRoot(ctx)
 	if err != nil {
 		return err
 	}
@@ -248,7 +289,7 @@ func run(ctx context.Context) error {
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := run(ctx); err != nil {
+	if err := run(ctx, os.Args[1:], fetchTrustedRoot); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

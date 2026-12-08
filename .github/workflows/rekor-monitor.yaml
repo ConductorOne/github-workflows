@@ -45,6 +45,15 @@ jobs:
         with:
           tools: go
 
+      - name: Build single-purpose entry proof verifier
+        working-directory: tools/rekor-entry
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/rekor-entry" .
+
+      - name: Check committed Fulcio trust against TUF
+        run: '"$RUNNER_TEMP/rekor-entry" fulcio-preflight'
+
       - name: Restore newest valid monitor state
         id: restore
         env:
@@ -92,12 +101,6 @@ jobs:
 
       - name: Install pinned upstream monitor
         run: go install "github.com/sigstore/rekor-monitor/cmd/rekor_monitor@$MONITOR_VERSION"
-
-      - name: Build single-purpose entry proof verifier
-        working-directory: tools/rekor-entry
-        run: |
-          set -euo pipefail
-          go build -o "$RUNNER_TEMP/rekor-entry" .
 
       - name: Verify checkpoint and scan identities
         run: |

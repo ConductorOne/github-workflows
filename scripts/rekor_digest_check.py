@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -75,8 +75,11 @@ def run_identity(entry, get=fetch):
             endpoint += f"/attempts/{match[3]}"
         run = json.loads(get(endpoint))
     except HTTPError as error:
-        missing_public_run = error.code == 404 and identity.get("sourceRepositoryVisibilityAtSigning") == "public"
-        return ("ANOMALY", "missing run") if missing_public_run else ("UNKNOWN", "run lookup unavailable")
+        if error.code == 404:
+            if identity.get("sourceRepositoryVisibilityAtSigning") == "public":
+                return "ANOMALY", "missing run"
+            return "UNKNOWN", "run not readable for source not public at signing (404)"
+        return "PENDING", f"run lookup unavailable ({error.code})"
     if run.get("repository", {}).get("full_name", "").lower() != repository.lower() or run.get("head_sha") != identity["sourceRepositoryDigest"]:
         return "ANOMALY", "run repository or commit differs from certificate"
     if run.get("status") != "completed":
@@ -140,16 +143,24 @@ def evaluate(entry, state, now, get=fetch):
     first = state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
     expired = now - first >= WINDOW
     run_status, reason = run_identity(entry, get)
-    row["run_identity_match"] = run_status
+    row["run_identity_match"] = "UNKNOWN" if run_status == "PENDING" and "lookup unavailable" in reason else run_status
     if run_status != "MATCH":
-        row.update(status="ANOMALY" if run_status == "PENDING" and expired else run_status, reason=reason)
+        status = "ANOMALY" if run_status == "PENDING" and expired else run_status
+        if status == "PENDING" and "lookup unavailable" in reason:
+            status = "UNKNOWN"
+        row.update(status=status, reason=reason)
         return row
     try:
         release, release_status, reason = release_data(identity, get)
     except HTTPError as error:
-        release, release_status, reason = None, "UNKNOWN", f"release lookup unavailable ({error.code})"
+        release = None
+        release_status = "UNKNOWN" if error.code == 403 else "PENDING"
+        reason = "release catalog not readable (403)" if error.code == 403 else f"release lookup unavailable ({error.code})"
     if release_status != "READY":
-        row.update(status="ANOMALY" if release_status == "PENDING" and expired else release_status, reason=reason)
+        status = "ANOMALY" if release_status == "PENDING" and expired else release_status
+        if status == "PENDING" and "lookup unavailable" in reason:
+            status = "UNKNOWN"
+        row.update(status=status, reason=reason)
         return row
     if entry["digest"] in release["digests"]:
         row.update(status="MATCHED", artifact_authorized="AUTHORIZED", reason="signed-byte digest recorded in this public release")
@@ -189,6 +200,7 @@ def main():
         item = json.loads(line)
         observations[item["UUID"]] = item
     rows = []
+    lookup_failed = False
     if observations:
         checked = subprocess.run([args.entry_helper, "-checkpoint", str(directory / "checkpoint.txt")],
                                  input="".join(json.dumps(item) + "\n" for item in observations.values()),
@@ -201,7 +213,17 @@ def main():
             if url not in cache:
                 cache[url] = fetch(url)
             return cache[url]
-        rows = [evaluate(entry, state, now, cached_get) for entry in entries]
+        for entry in entries:
+            try:
+                rows.append(evaluate(entry, state, now, cached_get))
+            except (URLError, KeyError, ValueError) as error:
+                identity = entry.get("identity", {})
+                rows.append({"uuid": entry["uuid"], "log_index": entry["index"],
+                             "san": identity.get("subjectAlternativeName"), "repository": identity.get("sourceRepositoryURI"),
+                             "run_uri": identity.get("runInvocationURI"), "subject_digest": entry.get("digest"),
+                             "run_identity_match": "UNKNOWN", "artifact_authorized": "UNKNOWN",
+                             "status": "UNKNOWN", "reason": f"lookup unavailable: {error}"})
+                lookup_failed |= isinstance(error, URLError)
     state["checkpoint"] = progress
     retry = {row["uuid"] for row in rows if row["status"] in {"PENDING", "MONITOR-ERROR"}
              or (row["status"] == "UNKNOWN" and "unavailable" in row["reason"]
@@ -217,7 +239,7 @@ def main():
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     Path(args.identities).write_text("")
     print(json.dumps(report, indent=2))
-    if stale or any(row["status"] in {"ANOMALY", "MONITOR-ERROR"} for row in rows):
+    if lookup_failed or stale or any(row["status"] in {"ANOMALY", "MONITOR-ERROR"} for row in rows):
         return 1
     return 0
 

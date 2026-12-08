@@ -18,11 +18,14 @@ import (
 	"errors"
 	"math/big"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sigstore/rekor/pkg/generated/models"
 	"github.com/sigstore/rekor/pkg/util"
+	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore/pkg/signature"
 	"github.com/sigstore/sigstore/pkg/signature/options"
 )
@@ -155,5 +158,73 @@ func TestCertificateChainAndDigest(t *testing.T) {
 		if got.Digest != "" || got.Identity != nil {
 			t.Fatal("opaque payload hash became artifact digest")
 		}
+	}
+}
+
+func TestFulcioPreflight(t *testing.T) {
+	readCerts := func(path string) []*x509.Certificate {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var certs []*x509.Certificate
+		for len(bytes.TrimSpace(data)) > 0 {
+			block, rest := pem.Decode(data)
+			if block == nil {
+				t.Fatal("invalid fixture PEM")
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certs = append(certs, cert)
+			data = rest
+		}
+		return certs
+	}
+	rootsPath, intermediatesPath := "../rekor-fulcio-roots.pem", "../rekor-fulcio-intermediates.pem"
+	roots, intermediates := readCerts(rootsPath), readCerts(intermediatesPath)
+	authorities := []root.CertificateAuthority{
+		&root.FulcioCertificateAuthority{Root: roots[1], Intermediates: intermediates},
+		&root.FulcioCertificateAuthority{Root: roots[0]},
+		&root.FulcioCertificateAuthority{Root: roots[0]}, // Duplicate and reordered sets match.
+	}
+	for _, test := range []struct {
+		name        string
+		authorities []root.CertificateAuthority
+		fetchError  error
+		wantError   bool
+	}{
+		{name: "matching sets", authorities: authorities},
+		{name: "missing root", authorities: authorities[:1], wantError: true},
+		{name: "missing intermediate", authorities: authorities[1:], wantError: true},
+		{name: "different intermediate", authorities: []root.CertificateAuthority{
+			&root.FulcioCertificateAuthority{Root: roots[0], Intermediates: []*x509.Certificate{roots[1]}},
+			&root.FulcioCertificateAuthority{Root: roots[1]}}, wantError: true},
+		{name: "failed TUF fetch", fetchError: errors.New("fixture TUF unavailable"), wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			fetch := func(context.Context) (*root.TrustedRoot, error) {
+				calls++
+				if test.fetchError != nil {
+					return nil, test.fetchError
+				}
+				return root.NewTrustedRoot(root.TrustedRootMediaType01, test.authorities, nil, nil, nil)
+			}
+			checkpoint := filepath.Join(t.TempDir(), "must-not-be-written")
+			err := run(context.Background(), []string{"fulcio-preflight", "-roots", rootsPath,
+				"-intermediates", intermediatesPath, "-checkpoint", checkpoint}, fetch)
+			if (err != nil) != test.wantError {
+				t.Fatalf("preflight error = %v, want error %v", err, test.wantError)
+			}
+			if calls != 1 {
+				t.Fatalf("TUF fetch calls = %d", calls)
+			}
+			if _, err := os.Stat(checkpoint); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("preflight must not write a checkpoint: %v", err)
+			}
+		})
 	}
 }

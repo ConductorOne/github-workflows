@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +54,12 @@ def workflow_errors(workflow):
         errors.append("state completeness must be checked even after failure")
     if upload.get("if") != "always() && steps.state.outputs.state_complete == 'true'":
         errors.append("incomplete state must not be uploaded")
+    steps = job["steps"]
+    preflight = next((step for step in steps if step.get("name") == "Check committed Fulcio trust against TUF"), None)
+    scan = next(step for step in steps if step.get("name") == "Verify checkpoint and scan identities")
+    if (preflight is None or "if" in preflight or "fulcio-preflight" not in preflight.get("run", "")
+            or steps.index(preflight) >= min(steps.index(scan), steps.index(restore))):
+        errors.append("Fulcio preflight must run unconditionally before scan/checkpoint writes")
     return errors
 
 
@@ -209,6 +215,99 @@ class MonitorTest(unittest.TestCase):
             with patch.object(sys, "argv", argv[:-1]), self.assertRaises(subprocess.CalledProcessError):
                 monitor.main()
             self.assertIn("fixture", observations.read_text())
+
+    def adapter_lookup(self, get, age=0, entry=None):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "checkpoint.txt").write_text("origin\\n10\\nroot\\n")
+            (directory / "reconciliation.json").write_text(json.dumps({"first_seen": {"fixture": NOW - age}}))
+            observations = directory / "identities.jsonl"
+            observations.write_text(json.dumps({"UUID": "fixture", "Index": 42}) + "\n")
+            helper = directory / "helper"
+            helper.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps(entry or self.entry)) + ")\n")
+            helper.chmod(0o755)
+            argv = ["monitor", "--state-dir", str(directory), "--identities", str(observations),
+                    "--entry-helper", str(helper)]
+            with patch.object(sys, "argv", argv), patch.object(monitor, "fetch", get), patch.object(monitor.time, "time", return_value=NOW), redirect_stdout(io.StringIO()):
+                code = monitor.main()
+            return code, json.loads((directory / "report.json").read_text())["entries"][0], json.loads((directory / "reconciliation.json").read_text())
+
+    def test_http_lookup_failures_expire_with_reason_and_failure_exit(self):
+        for boundary in ("run", "release"):
+            for status in ((403, 429, 500, 503, 401, 302) if boundary == "run" else (404, 429, 500, 503, 401, 302)):
+                def unavailable(url):
+                    if (boundary == "run") == url.startswith(monitor.GITHUB):
+                        raise HTTPError(url, status, "fixture unavailable", {}, None)
+                    return self.get(url)
+                for age in (0, monitor.WINDOW - 1, monitor.WINDOW, monitor.WINDOW + 1):
+                    with self.subTest(boundary=boundary, status=status, age=age):
+                        code, row, state = self.adapter_lookup(unavailable, age)
+                        expired = age >= monitor.WINDOW
+                        self.assertEqual(code, 1 if expired else 0)
+                        self.assertEqual(row["status"], "ANOMALY" if expired else "UNKNOWN")
+                        self.assertEqual(row["reason"], f"{boundary} lookup unavailable ({status})")
+                        self.assertEqual(bool(state["pending"]), not expired)
+                        if not expired:
+                            self.assertEqual(state["first_seen"]["fixture"], NOW - age)
+
+    def test_permanent_unknowns_do_not_expire_or_consume_image_budget(self):
+        def forbidden_release(url):
+            if url.startswith(monitor.DIST):
+                raise HTTPError(url, 403, "hidden", {}, None)
+            return self.get(url)
+        def missing_run(url):
+            raise HTTPError(url, 404, "missing", {}, None)
+        private = copy.deepcopy(self.entry)
+        private["identity"]["sourceRepositoryVisibilityAtSigning"] = "private"
+        for get, entry, reason in ((forbidden_release, self.entry, "release catalog not readable (403)"),
+                                   (missing_run, private, "run not readable for source not public at signing (404)")):
+            code, row, state = self.adapter_lookup(get, monitor.WINDOW + 1, entry)
+            self.assertEqual((code, row["status"], row["reason"]), (0, "UNKNOWN", reason))
+            self.assertNotIn("unmatched_hashes", state)
+        self.catalog["catalogs"]["ConductorOne/example"]["hidden"] = True
+        code, row, _ = self.adapter_lookup(self.get, monitor.WINDOW + 1)
+        self.assertEqual((code, row["status"]), (0, "UNKNOWN"))
+        code, row, _ = self.adapter_lookup(missing_run)
+        self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+
+    def test_lookup_exceptions_still_emit_unknown_rows_and_network_fails(self):
+        for error in (URLError("fixture offline"), KeyError("fixture missing field"), ValueError("fixture malformed JSON")):
+            def broken(url):
+                raise error
+            code, row, state = self.adapter_lookup(broken)
+            self.assertEqual(code, 1 if isinstance(error, URLError) else 0)
+            self.assertEqual(row["status"], "UNKNOWN")
+            self.assertIn(str(error), row["reason"])
+            self.assertEqual(state["pending"][0]["UUID"], "fixture")
+
+    def test_fulcio_preflight_runs_with_zero_observations_and_propagates_failure(self):
+        workflow = json.loads(subprocess.check_output(["yq", ".", str(ROOT / ".github/workflows/rekor-monitor.yaml")], text=True))
+        self.assertEqual(workflow_errors(workflow), [])
+        steps = workflow["jobs"]["monitor"]["steps"]
+        preflight = next(step for step in steps if step.get("name") == "Check committed Fulcio trust against TUF")
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                (directory / "identities.jsonl").touch()
+                helper = directory / "rekor-entry"
+                helper.write_text(f'#!/bin/sh\n[ "$1" = fulcio-preflight ] || exit 99\ntouch preflight-called\nexit {exit_code}\n')
+                helper.chmod(0o755)
+                result = subprocess.run(["bash", "-c", preflight["run"]], cwd=directory,
+                                        env=dict(os.environ, RUNNER_TEMP=str(directory)), capture_output=True)
+                self.assertEqual(result.returncode, exit_code)
+                self.assertTrue((directory / "preflight-called").exists())
+                self.assertFalse((directory / "checkpoint.txt").exists())
+        for mutation in ("conditional", "after scan", "missing"):
+            changed = copy.deepcopy(workflow)
+            changed_steps = changed["jobs"]["monitor"]["steps"]
+            item = next(step for step in changed_steps if step.get("name") == preflight["name"])
+            if mutation == "conditional":
+                item["if"] = "hashFiles('monitor-state/identities.jsonl') != ''"
+            else:
+                changed_steps.remove(item)
+                if mutation == "after scan":
+                    changed_steps.append(item)
+            self.assertTrue(workflow_errors(changed))
 
     def test_network_boundary_does_not_forward_credentials_or_follow_redirects(self):
         requests = []

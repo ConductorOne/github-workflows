@@ -37,9 +37,14 @@ the public-good TUF `trusted_root.json` after a Sigstore Go TUF refresh:
 | Verified `trusted_root.json` source | `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66` |
 
 Extraction used TUF snapshot version 166, targets version 14 and root version 16.
-Root changes require a reviewed refresh; this does not install a new OS trust
-anchor. Non-chaining certificates are skipped by upstream before identity
-matching and retained as informational chain-failure diagnostics. The entry
+Every run executes `rekor-entry fulcio-preflight` before the upstream scan or any
+checkpoint write, even with zero observations. It fetches the TUF trusted root
+and compares normalized Fulcio root and intermediate certificate sets with the
+committed PEMs; a difference or fetch failure fails that step. Root changes
+require a reviewed refresh; both consumers continue reading the committed PEMs.
+This does not install a new OS trust anchor. Non-chaining certificates are skipped
+by upstream before identity matching and retained as informational chain-failure
+diagnostics. The entry
 helper likewise reports `UNAUTHENTICATED-SAN`, never a run-identity match.
 
 Each supported entry has separate **run-identity-match** and
@@ -55,9 +60,19 @@ six hours; the pending observations persist across cron runs.
 
 `UNKNOWN` is not success or an anomaly: hidden catalogs (including HTTP 403),
 unknown storage aliases, missing certificate extensions, DSSE/intoto payloads
-and non-joinable signatures are never given invented joins. A hashedrekord OCI
-signature records the hash of simple-signing payload bytes, **not** the image
-digest. The current manifest has no `signed` flag: the ambiguity budget is the
+and non-joinable signatures are never given invented joins.
+
+Run lookup HTTP 404 is an immediate anomaly for a source public at signing;
+for other source visibility it remains `UNKNOWN` because the run is not readable.
+Release lookup HTTP 403 and hidden catalogs remain `UNKNOWN` without expiring.
+Other HTTP lookup failures (including 429 and 5xx) are `UNKNOWN` and retried
+within six hours of first observation, then become `ANOMALY` with the original
+reason and exit 1. Network failures without an HTTP status produce an `UNKNOWN`
+row but fail the run immediately; malformed lookup data also produces an
+`UNKNOWN` row rather than dropping the report.
+
+A hashedrekord OCI signature records the hash of simple-signing payload bytes,
+**not** the image digest. The current manifest has no `signed` flag: the ambiguity budget is the
 number of public-ECR `images` entries with `isIndex: true`; private Lambda
 images do not count. At most that many distinct unrecorded hashes per release
 remain `UNKNOWN` after reconciliation; the next is an anomaly. The budget
