@@ -446,8 +446,10 @@ jobs:
         env:
           REPO_OWNER: ${{ github.event.repository.owner.login }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           bash ./scripts/derive-iam-role-name.sh \
+            --repository "$REPOSITORY" \
             --prefix GHA-Artifacts- \
             --suffix "${REPO_OWNER}-${REPO_NAME}" \
             --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
@@ -770,8 +772,10 @@ jobs:
         env:
           REPO_OWNER: ${{ github.event.repository.owner.login }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           bash ./scripts/derive-iam-role-name.sh \
+            --repository "$REPOSITORY" \
             --prefix GHA-Artifacts- \
             --suffix "${REPO_OWNER}-${REPO_NAME}" \
             --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
@@ -1050,12 +1054,15 @@ jobs:
         env:
           REPO_OWNER: ${{ github.event.repository.owner.login }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           bash ./scripts/derive-iam-role-name.sh \
+            --repository "$REPOSITORY" \
             --prefix GHA-Artifacts- \
             --suffix "${REPO_OWNER}-${REPO_NAME}" \
             --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
           bash ./scripts/derive-iam-role-name.sh \
+            --repository "$REPOSITORY" \
             --prefix GitHubActionsECRPushRole- \
             --suffix "${REPO_NAME}" \
             --output-name ecr_push_role_name >> "$GITHUB_OUTPUT"
@@ -1329,8 +1336,10 @@ jobs:
         env:
           REPO_OWNER: ${{ github.event.repository.owner.login }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           bash ./scripts/derive-iam-role-name.sh \
+            --repository "$REPOSITORY" \
             --prefix GHA-Artifacts- \
             --suffix "${REPO_OWNER}-${REPO_NAME}" \
             --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"

@@ -339,6 +339,34 @@ They do not prove caller defaults or live uploads. Before rollout, run a
 pre-release canary with Homebrew enabled, verify GitHub assets and the tap write,
 then confirm that a deliberately read-only publishing grant rejects the upload.
 
+### Test Connector Lane (GW-9)
+
+The release workflow derives lane roles only for the exact caller repository
+`ConductorOne/baton-github-test`. The full `github.repository` context is passed
+to the role-name helper in every publishing job; catalog/storage-name inputs
+cannot opt another caller into the lane. No caller input or allowed-ref setting
+is added.
+
+The selected counterparts are
+`arn:aws:iam::025044153841:role/GHA-Artifacts-TestLane-ConductorOne-baton-github-test`
+for artifacts and public ECR, and
+`arn:aws:iam::168442440833:role/GitHubActionsECRPushRole-TestLane-baton-github-test`
+for Lambda ECR. All other callers keep their existing role names and shortening
+rules. The test caller selects these roles even at the production workflow tag;
+the registry still treats a release signed at that tag as an ordinary release.
+Verification retains the shared pull-only `GHA-PublicECRPull` role.
+
+OPS-6 must be applied before this workflow ships. Its named lane roles retain
+the ordinary repository subject and audience, but permit any ref of
+`ConductorOne/github-workflows/.github/workflows/release.yaml` so a tagged test
+connector can exercise a branch of this reusable workflow. This does not allow
+caller branch refs or a different workflow path. Storage/image destinations,
+signing identity, release recording, and ordinary-role trust are unchanged here.
+REG-19 provides isolation from listings, channels, and deployment feeds for
+non-production-ref releases. `scripts/test-release-lane.py` executes all four
+role-derivation steps with lane, ordinary, lookalike, and foreign callers. These
+offline checks do not claim that the lane roles have been applied or assumed.
+
 ### Locked Release Tools
 
 `.github/actions/locked-tools/tool-locks.txt` identifies tool versions, artifact

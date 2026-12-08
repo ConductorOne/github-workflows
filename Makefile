@@ -24,6 +24,7 @@ test-go:
 .PHONY: test-scripts
 test-scripts:
 	bash scripts/test-derive-iam-role-name.sh
+	python3 scripts/test-release-lane.py
 	bash scripts/test-normalize-release-options.sh
 	python3 scripts/test-release-config-templates.py
 	python3 scripts/test-release-tokens.py
