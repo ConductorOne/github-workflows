@@ -457,7 +457,7 @@ cosign verify-attestation \
 All attestations are signed with a certificate containing:
 
 - **Issuer:** `https://token.actions.githubusercontent.com`
-- **Identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@<ref>`
+- **Accepted identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`; other call refs produce identities that verification rejects.
 
 Verification requires matching both issuer and identity pattern.
 
@@ -538,9 +538,11 @@ Use test connectors for validation:
    ```yaml
    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@your-branch
    ```
-   After the exact-ref cutover, a branch-ref run fails `verify-release` and is
-   not recorded; branch canaries need a reviewed test-only path (not provided
-   by this change).
+   After the exact-ref cutover, branch-ref callers (including `@main`) and
+   SHA-pinned callers fail `verify-release` and are not recorded. Production
+   callers must use `@v4`, yielding the accepted `@refs/tags/v4` identity;
+   branch and SHA canaries need a reviewed test-only path (not provided by
+   this change).
 3. Create a test release on test connector repo via UI
 4. Wait for workflow to complete
 5. Validate outputs:

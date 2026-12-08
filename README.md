@@ -378,6 +378,8 @@ To test changes, point a connector at your branch:
 uses: ConductorOne/github-workflows/.github/workflows/release.yaml@my-branch
 ```
 
-After the exact-ref cutover, a branch-ref run fails `verify-release` and is not
-recorded; branch canaries need a reviewed test-only path (not provided by this
+After the exact-ref cutover, branch-ref callers (including `@main`) and SHA-pinned
+callers fail `verify-release` and are not recorded: only the canonical
+`@refs/tags/v4` certificate identity is accepted. Use `@v4` for production;
+branch and SHA canaries need a reviewed test-only path (not provided by this
 change).
