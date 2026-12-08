@@ -54,6 +54,8 @@ on:
 
 jobs:
   release:
+    permissions:
+      contents: write
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -89,7 +91,7 @@ The release workflow accepts the following input parameters:
 
 2. Ensure your repository has the following secrets configured:
 
-   - `RELENG_GITHUB_TOKEN`: A GitHub token with permissions to create releases
+   - `RELENG_GITHUB_TOKEN`: A GitHub token for cross-repository Homebrew tap writes, not release creation; releases use the caller's `GITHUB_TOKEN` with `contents: write`.
    - `APPLE_SIGNING_KEY_P12`: Base64-encoded Apple signing key
    - `APPLE_SIGNING_KEY_P12_PASSWORD`: Password for the Apple signing key
    - `AC_PASSWORD`: Apple Connect password
@@ -106,6 +108,8 @@ For connectors that require a non-standard base image (e.g., Java runtime), you 
 ```yaml
 jobs:
   release:
+    permissions:
+      contents: write
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -152,6 +156,8 @@ For connectors that require custom MSI behavior (Windows Service, registry keys,
 ```yaml
 jobs:
   release:
+    permissions:
+      contents: write
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
     with:
       tag: ${{ github.ref_name }}
@@ -375,5 +381,7 @@ git tag -f v4 v4.0.1 && git push origin v4 --force
 To test changes, point a connector at your branch:
 
 ```yaml
+permissions:
+  contents: write
 uses: ConductorOne/github-workflows/.github/workflows/release.yaml@my-branch
 ```
