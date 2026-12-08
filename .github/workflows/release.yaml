@@ -1851,7 +1851,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Send Datadog event on failure
-        continue-on-error: true # best-effort reporting: a Datadog failure does not fail this job (the workflow is already failed)
         uses: masci/datadog@93a16378298f4e1980f13f6b412c0b8e66b96185 # v1
         with:
           api-key: ${{ secrets.DATADOG_API_KEY }}
