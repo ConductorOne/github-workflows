@@ -293,12 +293,31 @@ explicit inputs; job-scoped credentials remain available according to permission
 | --- | --- | --- | --- |
 | actions/checkout | `fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09` | All jobs except notify-release-failure; locked-tools gon checkout | Job-scoped `GITHUB_TOKEN`; `persist-credentials: false`. Retained for authenticated, cross-platform checkout and credential cleanup rather than duplicating that lifecycle in shell. |
 | actions/github-script | `f28e40c7f34bde8b3046d885e986cb6290c5673b` | record-registry-api | Job OIDC credentials; masked registry-audience token output. Retained for the Actions OIDC toolkit and output masking rather than reimplementing token exchange in shell. |
-| sigstore/cosign-installer | `398d4b0eeef1380460a10c8013a76f728fb906ac` | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Tool bootstrap in OIDC-enabled jobs; no explicit secret input. Retained for verified cross-platform cosign installation rather than replacing its bootstrap trust checks with a download command. |
+| sigstore/cosign-installer | `881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4) | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Tool bootstrap in OIDC-enabled jobs; no explicit secret input. All five steps explicitly request cosign v2.6.6, not the installer's default v3. Retained for verified cross-platform cosign installation rather than replacing its bootstrap trust checks with a download command. |
 | apple-actions/import-codesign-certs | `253ddeeac23f2bdad1646faac5c8c2832e800071` | goreleaser-binaries | Step inputs `APPLE_SIGNING_KEY_P12` and `APPLE_SIGNING_KEY_P12_PASSWORD`. Retained for temporary macOS keychain setup and post-job cleanup, which a single `run:` step would not preserve. |
 | aws-actions/configure-aws-credentials | `61815dcd50bd041e203e49132bacad1fd04d2708` | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Exchanges job OIDC for scoped AWS role credentials. Retained for OIDC role assumption, credential masking and cleanup rather than a shell-owned credential lifecycle. |
 | aws-actions/amazon-ecr-login | `03f1aad4c6c7ffd436567f42f9384779290529bd` | goreleaser-docker, verify-release | Job AWS credentials; registry authentication for publishing or pulling. Retained for registry login and post-job logout rather than leaving shell-created Docker authentication behind. |
 | docker/setup-qemu-action | `c7c53464625b32c7a7e944ae62b3e17d2b600130` | goreleaser-docker | Digest-pinned binfmt setup in an OIDC-enabled job; no explicit secret input. Retained for supported-platform discovery and binfmt setup rather than duplicating the action's host integration in shell. |
-| masci/datadog | `93a16378298f4e1980f13f6b412c0b8e66b96185` | notify-release-failure | `DATADOG_API_KEY` (Datadog org write key), only step `with: api-key`; non-signing, notification only. Best-effort, five-minute job; event-only. Retained for the isolated failure-event integration rather than adding API-key handling and event serialization to a shell step. Re-pin review: diff the action's tag-to-SHA source; re-pinning is manual (no Renovate tracking exists for workflow SHAs). |
+| masci/datadog | `93a16378298f4e1980f13f6b412c0b8e66b96185` | notify-release-failure | `DATADOG_API_KEY` (Datadog org write key), only step `with: api-key`; non-signing, notification only. Event-only job gated by `if: failure()`: it runs only after a release has already failed, so a notification outage cannot fail a good release. The event step does not use `continue-on-error`; the five-minute job timeout bounds notification work and is a behavioral limit, not action pinning. Retained for the isolated failure-event integration rather than adding API-key handling and event serialization to a shell step. Re-pin review: diff the action's tag-to-SHA source; re-pinning is manual (no Renovate tracking exists for workflow SHAs). |
+
+The [N12 installer smoke recorded in #178](https://github.com/ConductorOne/github-workflows/pull/178)
+verified the requested v2.6.6 release signature and installed `GitVersion: v2.6.6`
+on Linux/ARM64 using the previous v3 installer pin. The v4 follow-up repeated
+that smoke with the unmodified install script from
+[`action.yml` at v4.1.4](https://github.com/sigstore/cosign-installer/blob/881c63bd87e38389154debd8331404ce7ca8a3ab/action.yml),
+using `input_cosign_release=v2.6.6`, `runner_os=Linux`, `runner_arch=ARM64`,
+and a temporary install directory without sudo. The installer exited 0 after
+its bootstrap SHA and release-key digest checks and printed `Verified OK` for
+the requested binary's signature. The installed binary reported:
+
+```text
+GitVersion:    v2.6.6
+GitCommit:     75f97a8b8b2e018b75b53bf7ecfa1afce63a0213
+Platform:      linux/arm64
+```
+
+This is installer compatibility evidence, not a production keyless release or
+a native macOS/Windows execution.
 
 ### Release and Tap Token Boundaries
 
@@ -438,7 +457,7 @@ requires `GOFLAGS=-mod=readonly`, `GOPROXY=https://proxy.golang.org` and
 `GOSUMDB=sum.golang.org`. It records the resulting binary's SHA256.
 
 Cosign v2.6.6 is installed by
-`sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac`.
+`sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4).
 That action verifies its bootstrap binary against hashes embedded in the
 pinned action and verifies other requested versions by signature. The
 failure-only Datadog action is also commit-pinned.
