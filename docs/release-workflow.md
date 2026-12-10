@@ -552,6 +552,15 @@ trusted run context `${{ github.repository }}` as `EXPECTED_REPOSITORY`; the
 validator never takes this expectation from the downloaded manifest or the
 `release_storage_name` alias. CLI callers default to their `ORG/REPO` argument.
 
+The release job also passes the runner-attested `${{ job.workflow_ref }}` as
+`EXPECTED_WORKFLOW_REF`. The validator regex-escapes and anchors that exact shared
+release workflow identity, so SHA-pinned and branch callers verify their own
+signatures without trusting manifest-supplied identity. CLI callers default to
+`ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`;
+verifying a reviewed non-production ref requires explicitly setting
+`EXPECTED_WORKFLOW_REF` to that full workflow ref. Issuer and caller repository
+checks remain mandatory for every verification.
+
 ## Directory Structure
 
 ```

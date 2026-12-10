@@ -186,6 +186,7 @@ if "-o" in args:
             env={**env, "EXPECTED_REPOSITORY": "ConductorOne/example", "COSIGN_VERIFY_ATTEMPTS": "1"})
         verification = query('.jobs."verify-release".steps[] | select(.name == "Validate release artifacts")')
         assert verification["env"]["EXPECTED_REPOSITORY"] == "${{ github.repository }}"
+        assert verification["env"]["EXPECTED_WORKFLOW_REF"] == "${{ job.workflow_ref }}"
     print("per-file bundle generation, manifest, upload and validation fixture passed")
 
 

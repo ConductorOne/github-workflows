@@ -1772,6 +1772,7 @@ jobs:
           VERSION: ${{ inputs.tag }}
           RELEASE_STORAGE_NAME: ${{ inputs.release_storage_name }}
           EXPECTED_REPOSITORY: ${{ github.repository }}
+          EXPECTED_WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           ./scripts/validate-release-artifacts.sh "$ORG_REPO" "$VERSION" "$RELEASE_STORAGE_NAME"
 

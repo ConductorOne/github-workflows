@@ -70,7 +70,8 @@ for ((i=0; i<${#args[@]}; i++)); do
     repository_found=true
   fi
   if [[ "${args[i]}" == "--certificate-identity-regexp" ]]; then
-    [[ "${args[i+1]}" == '^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$' ]] || exit 2
+    identity="${FAKE_CERT_IDENTITY:-https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4}"
+    [[ "$identity" =~ ${args[i+1]} ]] || exit 2
     identity_found=true
   fi
 done
@@ -225,5 +226,24 @@ run_validate 0 1
 expect "Manifest signature verified"
 [[ "$(grep -c -- '--signature' "$cosign_args")" -eq 3 ]]
 unset FAKE_MISSING_SUFFIX
+
+for ref in refs/tags/v4 refs/heads/test.branch 0123456789012345678901234567890123456789; do
+  export EXPECTED_WORKFLOW_REF="ConductorOne/github-workflows/.github/workflows/release.yaml@$ref"
+  export FAKE_CERT_IDENTITY="https://github.com/$EXPECTED_WORKFLOW_REF"
+  run_validate 0 1
+  [[ $status -eq 0 && "$count" -eq 7 ]]
+  for identity in "${FAKE_CERT_IDENTITY}.extra" "${FAKE_CERT_IDENTITY/github.com/githubXcom}" "${FAKE_CERT_IDENTITY/test.branch/testXbranch}"; do
+    [[ "$identity" == "$FAKE_CERT_IDENTITY" ]] && continue
+    FAKE_CERT_IDENTITY="$identity" run_validate 0 1
+    [[ $status -ne 0 ]]
+  done
+done
+unset EXPECTED_WORKFLOW_REF FAKE_CERT_IDENTITY
+FAKE_CERT_IDENTITY="https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/heads/main" run_validate 0 1
+[[ $status -ne 0 ]]
+for ref in 'OtherOrg/github-workflows/.github/workflows/release.yaml@refs/tags/v4' 'ConductorOne/github-workflows/.github/workflows/other.yaml@refs/tags/v4' 'ConductorOne/github-workflows/.github/workflows/release.yaml@.*'; do
+  EXPECTED_WORKFLOW_REF="$ref" run_validate 0 1
+  [[ $status -ne 0 && "$count" -eq 0 ]]
+done
 
 echo "validate-release-artifacts retry tests passed"
