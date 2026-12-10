@@ -62,6 +62,11 @@ six hours; the pending observations persist across cron runs.
 unknown storage aliases, missing certificate extensions, DSSE/intoto payloads
 and non-joinable signatures are never given invented joins.
 
+Run and artifact checks are independent: an `UNKNOWN` run verdict still checks
+joinable release digests and applies the image ambiguity budget. A recorded digest
+can be `AUTHORIZED` while the overall verdict remains `UNKNOWN`; an unrecorded
+digest beyond the reconciliation window and budget is still an anomaly.
+
 Run lookup HTTP 404 is an immediate anomaly for a source public at signing;
 for other source visibility it remains `UNKNOWN` because the run is not readable.
 Release lookup HTTP 403 and hidden catalogs remain `UNKNOWN` without expiring.

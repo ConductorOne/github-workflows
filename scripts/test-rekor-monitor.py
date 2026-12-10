@@ -107,7 +107,9 @@ class MonitorTest(unittest.TestCase):
 
     def test_missing_run_and_unpinned_workflow_are_anomalies(self):
         def missing(url):
-            raise HTTPError(url, 404, "missing", {}, None)
+            if url.startswith(monitor.GITHUB):
+                raise HTTPError(url, 404, "missing", {}, None)
+            return self.get(url)
         row = monitor.evaluate(self.entry, {}, NOW, missing)
         self.assertEqual(row["status"], "ANOMALY")
         private = copy.deepcopy(self.entry)
@@ -118,6 +120,47 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.evaluate(entry)["status"], "ANOMALY")
         self.run["referenced_workflows"] = []
         self.assertEqual(self.evaluate()["status"], "ANOMALY")
+
+    def test_unknown_run_still_checks_artifact_authorization(self):
+        for missing in ("runInvocationURI", "sourceRepositoryDigest"):
+            entry = copy.deepcopy(self.entry)
+            entry["identity"].pop(missing)
+            with self.subTest(missing=missing):
+                row = self.evaluate(entry)
+                self.assertEqual((row["status"], row["run_identity_match"], row["artifact_authorized"]),
+                                 ("UNKNOWN", "UNKNOWN", "AUTHORIZED"))
+                entry["digest"] = "b" * 64
+                state = {}
+                self.assertEqual(self.evaluate(entry, state)["status"], "PENDING")
+                row = self.evaluate(entry, state, NOW + monitor.WINDOW)
+                self.assertEqual((row["status"], row["run_identity_match"], row["artifact_authorized"]),
+                                 ("ANOMALY", "UNKNOWN", "UNRECORDED"))
+
+    def test_unknown_run_preserves_image_budget(self):
+        entry = copy.deepcopy(self.entry)
+        entry["identity"].pop("runInvocationURI")
+        entry["digest"] = "b" * 64
+        self.manifest["images"] = {
+            "public": {"uri": "public.ecr.aws/example/image@sha256:" + DIGEST, "isIndex": True}}
+        state = {"first_seen": {"fixture": NOW - monitor.WINDOW, "other": NOW - monitor.WINDOW}}
+        self.assertEqual(self.evaluate(entry, state)["status"], "UNKNOWN")
+        self.assertEqual(self.evaluate(entry, state)["status"], "UNKNOWN")
+        row = self.evaluate(dict(entry, uuid="other", digest="d" * 64), state)
+        self.assertEqual((row["status"], row["run_identity_match"], row["artifact_authorized"]),
+                         ("ANOMALY", "UNKNOWN", "UNRECORDED"))
+
+    def test_unreadable_private_run_does_not_hide_artifact_anomaly(self):
+        entry = copy.deepcopy(self.entry)
+        entry["identity"]["sourceRepositoryVisibilityAtSigning"] = "private"
+        entry["digest"] = "b" * 64
+        def missing_run(url):
+            if url.startswith(monitor.GITHUB):
+                raise HTTPError(url, 404, "missing", {}, None)
+            return self.get(url)
+        code, row, state = self.adapter_lookup(missing_run, monitor.WINDOW, entry)
+        self.assertEqual((code, row["status"], row["run_identity_match"], row["artifact_authorized"]),
+                         (1, "ANOMALY", "UNKNOWN", "UNRECORDED"))
+        self.assertEqual(state["pending"], [])
 
     def test_inflight_and_unrecorded_digest_have_bounded_pending_window(self):
         self.run["status"] = "in_progress"
@@ -245,6 +288,8 @@ class MonitorTest(unittest.TestCase):
                         expired = age >= monitor.WINDOW
                         self.assertEqual(code, 1 if expired else 0)
                         self.assertEqual(row["status"], "ANOMALY" if expired else "UNKNOWN")
+                        if boundary == "run":
+                            self.assertEqual(row["artifact_authorized"], "AUTHORIZED")
                         self.assertEqual(row["reason"], f"{boundary} lookup unavailable ({status})")
                         self.assertEqual(bool(state["pending"]), not expired)
                         if not expired:
@@ -256,7 +301,9 @@ class MonitorTest(unittest.TestCase):
                 raise HTTPError(url, 403, "hidden", {}, None)
             return self.get(url)
         def missing_run(url):
-            raise HTTPError(url, 404, "missing", {}, None)
+            if url.startswith(monitor.GITHUB):
+                raise HTTPError(url, 404, "missing", {}, None)
+            return self.get(url)
         private = copy.deepcopy(self.entry)
         private["identity"]["sourceRepositoryVisibilityAtSigning"] = "private"
         for get, entry, reason in ((forbidden_release, self.entry, "release catalog not readable (403)"),

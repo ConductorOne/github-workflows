@@ -149,9 +149,20 @@ def evaluate(entry, state, now, get=fetch):
         if status == "PENDING" and "lookup unavailable" in reason:
             status = "UNKNOWN"
         row.update(status=status, reason=reason)
-        return row
+        if row["run_identity_match"] != "UNKNOWN":
+            return row
+    artifact = evaluate_artifact(entry, row.copy(), state, expired, get)
+    if run_status != "MATCH" and artifact["status"] != "ANOMALY":
+        if row["status"] == "ANOMALY" or artifact["status"] == "MATCHED":
+            artifact.update(status=row["status"], reason=row["reason"])
+        elif "unavailable" in row["reason"]:
+            artifact["reason"] = row["reason"] + "; " + artifact["reason"]
+    return artifact
+
+
+def evaluate_artifact(entry, row, state, expired, get):
     try:
-        release, release_status, reason = release_data(identity, get)
+        release, release_status, reason = release_data(entry.get("identity", {}), get)
     except HTTPError as error:
         release = None
         release_status = "UNKNOWN" if error.code == 403 else "PENDING"
