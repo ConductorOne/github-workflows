@@ -66,7 +66,7 @@ printf '%s\n' "$*" >> "$FAKE_COSIGN_ARGS"
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   if [[ "${args[i]}" == "--certificate-github-workflow-repository" ]]; then
-    [[ "${args[i+1]}" == "ConductorOne/example" ]] || exit 2
+    [[ "${args[i+1]}" == "${FAKE_CERT_REPOSITORY:-ConductorOne/example}" ]] || exit 2
     repository_found=true
   fi
   if [[ "${args[i]}" == "--certificate-identity-regexp" ]]; then
@@ -105,15 +105,15 @@ printf '%s\n' "$1" >> "$FAKE_SLEEP_CALLS"
 FAKE_SLEEP
 chmod +x "${stub_dir}/sleep"
 
-# run_validate FAIL_FIRST ATTEMPTS [DELAY]: runs the script, records its exit status
-# in $status and its output in $output, and the cosign call count in $count.
+# run_validate FAIL_FIRST ATTEMPTS [DELAY [REPOSITORY [STORAGE_NAME]]]:
+# records its exit status in $status, output in $output, and cosign calls in $count.
 run_validate() {
   rm -f "$calls" "$sleep_calls" "$cosign_args" "$curl_urls"
   set +e
   output="$(PATH="${stub_dir}:${PATH}" FAKE_MANIFEST="$manifest" FAKE_COSIGN_CALLS="$calls" \
     FAKE_COSIGN_FAIL_FIRST="$1" COSIGN_VERIFY_ATTEMPTS="$2" COSIGN_VERIFY_DELAY="${3:-0}" FAKE_SLEEP_CALLS="$sleep_calls" \
     FAKE_COSIGN_ARGS="$cosign_args" FAKE_CURL_URLS="$curl_urls" \
-    "${ROOT_DIR}/scripts/validate-release-artifacts.sh" ConductorOne/example v1.2.3 2>&1)"
+    "${ROOT_DIR}/scripts/validate-release-artifacts.sh" "${4:-ConductorOne/example}" v1.2.3 "${5:-example}" 2>&1)"
   status=$?
   set -e
   count="$(cat "$calls" 2>/dev/null || echo 0)"
@@ -125,6 +125,40 @@ expect() {
     echo "$output" >&2
     exit 1
   fi
+}
+
+# Exercise the lane boundary for both bundle and legacy detached signatures.
+test_workflow_ref_lanes() {
+  local repository ref identity
+  for repository in ConductorOne/example ConductorOne/baton-github-test OtherOwner/baton-github-test ConductorOne/baton-github-test-extra ConductorOne/baton-axiomatic-test; do
+    for ref in refs/tags/v4 refs/tags/v5 refs/heads/test.branch refs/heads/test+branch 0123456789012345678901234567890123456789; do
+      export EXPECTED_WORKFLOW_REF="ConductorOne/github-workflows/.github/workflows/release.yaml@$ref"
+      export FAKE_CERT_IDENTITY="https://github.com/$EXPECTED_WORKFLOW_REF"
+      export FAKE_CERT_REPOSITORY="$repository"
+      run_validate 0 1 0 "$repository"
+      if [[ "$repository" != ConductorOne/baton-github-test && "$ref" != refs/tags/v4 ]]; then
+        [[ $status -ne 0 && "$count" -eq 0 && ! -e "$curl_urls" ]]
+        expect "Only ConductorOne/baton-github-test may use a workflow ref other than refs/tags/v4"
+        continue
+      fi
+      [[ $status -eq 0 && "$count" -eq 7 ]]
+      for identity in "${FAKE_CERT_IDENTITY}.extra" "${FAKE_CERT_IDENTITY/github.com/githubXcom}" "${FAKE_CERT_IDENTITY/test.branch/testXbranch}"; do
+        [[ "$identity" == "$FAKE_CERT_IDENTITY" ]] && continue
+        FAKE_CERT_IDENTITY="$identity" run_validate 0 1 0 "$repository"
+        [[ $status -ne 0 ]]
+      done
+    done
+  done
+  # A storage alias cannot opt an ordinary caller into the lane.
+  run_validate 0 1 0 ConductorOne/example baton-github-test
+  [[ $status -ne 0 && "$count" -eq 0 && ! -e "$curl_urls" ]]
+  # Even the test lane rejects another source repository's certificate.
+  EXPECTED_WORKFLOW_REF="ConductorOne/github-workflows/.github/workflows/release.yaml@refs/heads/test.branch"
+  FAKE_CERT_IDENTITY="https://github.com/$EXPECTED_WORKFLOW_REF"
+  FAKE_CERT_REPOSITORY=ConductorOne/example
+  run_validate 0 1 0 ConductorOne/baton-github-test
+  [[ $status -ne 0 ]]
+  unset EXPECTED_WORKFLOW_REF FAKE_CERT_IDENTITY FAKE_CERT_REPOSITORY
 }
 
 # A transient failure on the first verification passes on its retry.
@@ -215,6 +249,8 @@ for failure in missing invalid; do
 done
 unset FAKE_MISSING_SUFFIX FAKE_INVALID_BUNDLE
 
+test_workflow_ref_lanes
+
 # Legacy releases declare detached pairs. Exercise those for both files
 # and the manifest, retaining the same repository and identity checks.
 jq '.assets |= with_entries(.value.signatureHref = (.value.href + ".sig") |
@@ -227,22 +263,11 @@ expect "Manifest signature verified"
 [[ "$(grep -c -- '--signature' "$cosign_args")" -eq 3 ]]
 unset FAKE_MISSING_SUFFIX
 
-for ref in refs/tags/v4 refs/heads/test.branch refs/heads/test+branch 0123456789012345678901234567890123456789; do
-  export EXPECTED_WORKFLOW_REF="ConductorOne/github-workflows/.github/workflows/release.yaml@$ref"
-  export FAKE_CERT_IDENTITY="https://github.com/$EXPECTED_WORKFLOW_REF"
-  run_validate 0 1
-  [[ $status -eq 0 && "$count" -eq 7 ]]
-  for identity in "${FAKE_CERT_IDENTITY}.extra" "${FAKE_CERT_IDENTITY/github.com/githubXcom}" "${FAKE_CERT_IDENTITY/test.branch/testXbranch}"; do
-    [[ "$identity" == "$FAKE_CERT_IDENTITY" ]] && continue
-    FAKE_CERT_IDENTITY="$identity" run_validate 0 1
-    [[ $status -ne 0 ]]
-  done
-done
-unset EXPECTED_WORKFLOW_REF FAKE_CERT_IDENTITY
+test_workflow_ref_lanes
 FAKE_CERT_IDENTITY="https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/heads/main" run_validate 0 1
 [[ $status -ne 0 ]]
 for ref in 'OtherOrg/github-workflows/.github/workflows/release.yaml@refs/tags/v4' 'ConductorOne/github-workflows/.github/workflows/other.yaml@refs/tags/v4' 'ConductorOne/github-workflows/.github/workflows/release.yaml@.*'; do
-  EXPECTED_WORKFLOW_REF="$ref" run_validate 0 1
+  EXPECTED_WORKFLOW_REF="$ref" run_validate 0 1 0 ConductorOne/baton-github-test
   [[ $status -ne 0 && "$count" -eq 0 ]]
 done
 

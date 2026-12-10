@@ -131,8 +131,13 @@ fail_verify() {
   sed 's/^/     /' "$COSIGN_STDERR"
 }
 
-# Workflow callers supply the runner-attested ref, never a manifest value.
+# Only the isolated test connector may verify a non-production workflow ref.
+# EXPECTED_REPOSITORY comes from the trusted caller context, not storage names.
 EXPECTED_WORKFLOW_REF="${EXPECTED_WORKFLOW_REF:-ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4}"
+if [[ "$EXPECTED_REPOSITORY" != "ConductorOne/baton-github-test" && "$EXPECTED_WORKFLOW_REF" != "ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4" ]]; then
+  echo "Only ConductorOne/baton-github-test may use a workflow ref other than refs/tags/v4" >&2
+  exit 1
+fi
 if [[ ! "$EXPECTED_WORKFLOW_REF" =~ ^ConductorOne/github-workflows/\.github/workflows/release\.yaml@(refs/(heads|tags)/[^[:cntrl:][:space:]]+|[0-9a-f]{40})$ ]]; then
   echo "EXPECTED_WORKFLOW_REF must identify the shared release workflow at a branch, tag, or full commit SHA" >&2
   exit 1

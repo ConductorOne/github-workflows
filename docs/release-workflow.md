@@ -553,13 +553,17 @@ validator never takes this expectation from the downloaded manifest or the
 `release_storage_name` alias. CLI callers default to their `ORG/REPO` argument.
 
 The release job also passes the runner-attested `${{ job.workflow_ref }}` as
-`EXPECTED_WORKFLOW_REF`. The validator regex-escapes and anchors that exact shared
-release workflow identity, so SHA-pinned and branch callers verify their own
-signatures without trusting manifest-supplied identity. CLI callers default to
+`EXPECTED_WORKFLOW_REF`. Ordinary callers must use
 `ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`;
-verifying a reviewed non-production ref requires explicitly setting
-`EXPECTED_WORKFLOW_REF` to that full workflow ref. Issuer and caller repository
-checks remain mandatory for every verification.
+branch, SHA, and other tag refs are rejected before downloading artifacts.
+Only the exact test-lane caller repository `ConductorOne/baton-github-test` may
+use a different ref of that same shared release workflow. The validator
+regex-escapes and anchors the expected identity for both lanes; a storage-name
+alias, lookalike repository, or different owner cannot select the test lane.
+CLI callers default to the production v4 ref; verifying a test-lane release
+requires its `ORG/REPO` and an explicit `EXPECTED_WORKFLOW_REF` for the reviewed
+workflow ref. Issuer and caller repository checks remain mandatory for every
+verification, including test releases.
 
 ## Directory Structure
 
