@@ -227,7 +227,7 @@ expect "Manifest signature verified"
 [[ "$(grep -c -- '--signature' "$cosign_args")" -eq 3 ]]
 unset FAKE_MISSING_SUFFIX
 
-for ref in refs/tags/v4 refs/heads/test.branch 0123456789012345678901234567890123456789; do
+for ref in refs/tags/v4 refs/heads/test.branch refs/heads/test+branch 0123456789012345678901234567890123456789; do
   export EXPECTED_WORKFLOW_REF="ConductorOne/github-workflows/.github/workflows/release.yaml@$ref"
   export FAKE_CERT_IDENTITY="https://github.com/$EXPECTED_WORKFLOW_REF"
   run_validate 0 1

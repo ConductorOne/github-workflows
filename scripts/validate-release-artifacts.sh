@@ -133,7 +133,7 @@ fail_verify() {
 
 # Workflow callers supply the runner-attested ref, never a manifest value.
 EXPECTED_WORKFLOW_REF="${EXPECTED_WORKFLOW_REF:-ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4}"
-if [[ ! "$EXPECTED_WORKFLOW_REF" =~ ^ConductorOne/github-workflows/\.github/workflows/release\.yaml@(refs/(heads|tags)/[A-Za-z0-9_./-]+|[0-9a-f]{40})$ ]]; then
+if [[ ! "$EXPECTED_WORKFLOW_REF" =~ ^ConductorOne/github-workflows/\.github/workflows/release\.yaml@(refs/(heads|tags)/[^[:cntrl:][:space:]]+|[0-9a-f]{40})$ ]]; then
   echo "EXPECTED_WORKFLOW_REF must identify the shared release workflow at a branch, tag, or full commit SHA" >&2
   exit 1
 fi
