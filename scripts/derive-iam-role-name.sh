@@ -6,13 +6,12 @@ iam_role_name_max_length=64
 iam_role_name_hash_length=8
 
 usage() {
-  echo "usage: derive-iam-role-name.sh --prefix PREFIX --suffix SUFFIX --output-name NAME [--repository OWNER/REPO]" >&2
+  echo "usage: derive-iam-role-name.sh --prefix PREFIX --suffix SUFFIX --output-name NAME" >&2
 }
 
 prefix=""
 suffix=""
 output_name="iam_role_name"
-repository=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -26,10 +25,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --output-name)
       output_name="${2:-}"
-      shift 2
-      ;;
-    --repository)
-      repository="${2:-}"
       shift 2
       ;;
     -h | --help)
@@ -54,17 +49,6 @@ if [[ ! "$output_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
   echo "output-name must be a safe GitHub output key" >&2
   exit 2
 fi
-
-# Only the fleet test connector uses the reviewed any-workflow-ref lane roles.
-# Match the full caller repository and destination suffix, never a catalog input.
-case "${repository}:${prefix}:${suffix}" in
-  ConductorOne/baton-github-test:GHA-Artifacts-:ConductorOne-baton-github-test)
-    prefix="GHA-Artifacts-TestLane-"
-    ;;
-  ConductorOne/baton-github-test:GitHubActionsECRPushRole-:baton-github-test)
-    prefix="GitHubActionsECRPushRole-TestLane-"
-    ;;
-esac
 
 role_name="${prefix}${suffix}"
 if [ "${#role_name}" -gt "$iam_role_name_max_length" ]; then

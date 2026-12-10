@@ -341,31 +341,26 @@ then confirm that a deliberately read-only publishing grant rejects the upload.
 
 ### Test Connector Lane (GW-9)
 
-The release workflow derives lane roles only for the exact caller repository
-`ConductorOne/baton-github-test`. The full `github.repository` context is passed
-to the role-name helper in every publishing job; catalog/storage-name inputs
-cannot opt another caller into the lane. No caller input or allowed-ref setting
-is added.
-
-The selected counterparts are
-`arn:aws:iam::025044153841:role/GHA-Artifacts-TestLane-ConductorOne-baton-github-test`
+The test connector uses the same role-name derivation as every other caller:
+`arn:aws:iam::025044153841:role/GHA-Artifacts-ConductorOne-baton-github-test`
 for artifacts and public ECR, and
-`arn:aws:iam::168442440833:role/GitHubActionsECRPushRole-TestLane-baton-github-test`
-for Lambda ECR. All other callers keep their existing role names and shortening
-rules. The test caller selects these roles even at the production workflow tag;
-the registry still treats a release signed at that tag as an ordinary release.
-Verification retains the shared pull-only `GHA-PublicECRPull` role.
+`arn:aws:iam::168442440833:role/GitHubActionsECRPushRole-baton-github-test`
+for Lambda ECR. There are no separate `TestLane` roles, caller selectors, or
+allowed-ref settings in the workflow. Role shortening and the shared pull-only
+`GHA-PublicECRPull` role remain unchanged.
 
-OPS-6 must be applied before this workflow ships. Its named lane roles retain
-the ordinary repository subject and audience, but permit any ref of
-`ConductorOne/github-workflows/.github/workflows/release.yaml` so a tagged test
-connector can exercise a branch of this reusable workflow. This does not allow
-caller branch refs or a different workflow path. Storage/image destinations,
-signing identity, release recording, and ordinary-role trust are unchanged here.
-REG-19 provides isolation from listings, channels, and deployment feeds for
-non-production-ref releases. `scripts/test-release-lane.py` executes all four
-role-derivation steps with lane, ordinary, lookalike, and foreign callers. These
-offline checks do not claim that the lane roles have been applied or assumed.
+OPS-6 (#12442) supplies test-specific trust policies on those existing role
+names. Only the designated test repository may use any ref of
+`ConductorOne/github-workflows/.github/workflows/release.yaml`; the tagged caller
+subject and STS audience remain required. This does not permit caller branch
+refs, another workflow path, or broader artifact destinations. Ordinary callers
+retain their production workflow-identity restrictions.
+
+REG-19 isolates non-production-ref releases from listings, channels, and deployment
+feeds; a production-tag-signed release remains ordinary.
+`scripts/test-release-lane.py` executes every publishing job's derivation with
+test, ordinary, lookalike, and foreign callers. These offline checks do not prove
+that the corresponding trust policies have been applied or assumed.
 
 ### Locked Release Tools
 
