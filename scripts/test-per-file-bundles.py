@@ -33,7 +33,50 @@ def run(command: list[str], *, cwd: Path, env: dict[str, str]) -> str:
     return result.stdout
 
 
+def test_workflow_ref_gate() -> None:
+    jobs = query(".jobs")
+    job = jobs["determine-workflows-ref"]
+    gate = next(item for item in job["steps"] if item.get("name") == "Validate release workflow ref")
+    assert "if" not in gate and not gate.get("continue-on-error")
+    assert gate["env"] == {
+        "EXPECTED_REPOSITORY": "${{ github.repository }}",
+        "EXPECTED_WORKFLOW_REF": "${{ job.workflow_ref }}",
+    }
+    workflow = "ConductorOne/github-workflows/.github/workflows/release.yaml@"
+    refs = ["refs/tags/v4", "refs/tags/v5", "refs/heads/test.branch",
+            "refs/heads/test+branch", "0123456789012345678901234567890123456789"]
+    invalid = ["", workflow + ".*", workflow + "short-sha",
+               workflow + "refs/heads/with space", workflow + "refs/heads/with\nnewline",
+               "OtherOrg/github-workflows/.github/workflows/release.yaml@refs/tags/v4",
+               "ConductorOne/github-workflows/.github/workflows/other.yaml@refs/tags/v4"]
+    repositories = ["ConductorOne/example", "ConductorOne/baton-runner",
+                    "ConductorOne/baton-github-test", "OtherOrg/baton-github-test",
+                    "ConductorOne/baton-github-test-lookalike"]
+    for repository in repositories:
+        for expected_ref in [workflow + ref for ref in refs] + invalid:
+            result = subprocess.run(["bash", "-e", "-c", gate["run"]], cwd=ROOT,
+                env={**os.environ, "EXPECTED_REPOSITORY": repository,
+                     "EXPECTED_WORKFLOW_REF": expected_ref}, text=True, capture_output=True)
+            allowed = expected_ref == workflow + "refs/tags/v4" or (
+                repository == "ConductorOne/baton-github-test"
+                and expected_ref in [workflow + ref for ref in refs])
+            assert (result.returncode == 0) == allowed, (repository, expected_ref, result.stdout, result.stderr)
+
+    def depends_on_gate(name: str) -> bool:
+        needs = jobs[name].get("needs", [])
+        if isinstance(needs, str):
+            needs = [needs]
+        return "determine-workflows-ref" in needs or any(depends_on_gate(need) for need in needs)
+
+    for name in ["goreleaser-binaries", "goreleaser-windows", "goreleaser-docker",
+                 "publish-release-manifest", "record-registry-api"]:
+        assert depends_on_gate(name), name
+        assert "always()" not in jobs[name].get("if", ""), name
+    print("pre-publish workflow-ref gate: 60 caller/ref cases and publishing dependencies passed")
+
+
 def main() -> None:
+    test_workflow_ref_gate()
     with tempfile.TemporaryDirectory(prefix="per-file-bundles-") as temporary:
         work = Path(temporary)
         output = work / "_workflows/_output"

@@ -201,6 +201,20 @@ jobs:
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
 
+      - name: Validate release workflow ref
+        env:
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+          EXPECTED_WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          if [[ "$EXPECTED_REPOSITORY" != "ConductorOne/baton-github-test" && "$EXPECTED_WORKFLOW_REF" != "ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4" ]]; then
+            echo "::error::Only ConductorOne/baton-github-test may use a workflow ref other than refs/tags/v4"
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_WORKFLOW_REF" =~ ^ConductorOne/github-workflows/\.github/workflows/release\.yaml@(refs/(heads|tags)/[^[:cntrl:][:space:]]+|[0-9a-f]{40})$ ]]; then
+            echo "::error::EXPECTED_WORKFLOW_REF must identify the shared release workflow at a branch, tag, or full commit SHA"
+            exit 1
+          fi
+
       - name: Validate dockerfile_template has safe path
         if: inputs.dockerfile_template != ''
         working-directory: _workflows

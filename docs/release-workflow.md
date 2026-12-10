@@ -33,6 +33,12 @@ Validates workflow inputs before proceeding:
 
 Resolves the exact SHA of the shared workflow, then uses the pinned workflow source to normalize `go_main_package` and `brew_tap`. An omitted main package becomes `./cmd/<repository-name>`; a root package uses `./`. The workflow rejects non-relative package paths and tap values containing a path separator. The pinned reference is embedded in all provenance attestations, ensuring verifiability.
 
+Before any publishing job can run, this job checks the runner-attested
+`${{ job.workflow_ref }}` and caller `${{ github.repository }}`. Production
+callers must use the shared release workflow at `refs/tags/v4`; only
+`ConductorOne/baton-github-test` may use another branch, tag, or full commit SHA
+of that same workflow. Artifact verification repeats this check.
+
 Before option normalization, the pinned checkout validates `dockerfile_template`,
 `msi_wxs_path`, `windows_pre_build_script`, and trimmed `docker_extra_files`
 entries through `scripts/validate-safe-relative-path.sh`. The helper has the
@@ -552,10 +558,13 @@ trusted run context `${{ github.repository }}` as `EXPECTED_REPOSITORY`; the
 validator never takes this expectation from the downloaded manifest or the
 `release_storage_name` alias. CLI callers default to their `ORG/REPO` argument.
 
-The release job also passes the runner-attested `${{ job.workflow_ref }}` as
-`EXPECTED_WORKFLOW_REF`. Ordinary callers must use
+The `determine-workflows-ref` job enforces the workflow-ref and caller-repository
+policy before any publishing job runs. The `verify-release` job also passes the
+runner-attested `${{ job.workflow_ref }}` as `EXPECTED_WORKFLOW_REF` to the
+artifact validator. Ordinary callers must use
 `ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`;
-branch, SHA, and other tag refs are rejected before downloading artifacts.
+the validator independently rejects branch, SHA, and other tag refs before
+fetching the manifest or artifacts for post-publish verification.
 Only the exact test-lane caller repository `ConductorOne/baton-github-test` may
 use a different ref of that same shared release workflow. The validator
 regex-escapes and anchors the expected identity for both lanes; a storage-name
@@ -629,21 +638,25 @@ calling a live connector.
 
 Use test connectors for validation:
 
-- `ConductorOne/baton-runner` - Custom WXS template testing (via `msi_wxs_path` at `ci/app.wxs`)
-- `ConductorOne/baton-github-test` - Default WXS template testing
+- `ConductorOne/baton-github-test` - The only caller permitted to test branch,
+  SHA, or non-v4 tag refs; supports default and custom WXS template testing
+  (via `msi_wxs_path` at `ci/app.wxs`).
+- `ConductorOne/baton-runner` - Custom WXS template testing on the production
+  `refs/tags/v4` workflow only; it cannot test workflow branch or SHA refs.
 
 ### Testing Process
 
 1. Make workflow changes on a branch
-2. Point test repo at your branch:
+2. Point `ConductorOne/baton-github-test` at your branch:
    ```yaml
    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@your-branch
    ```
-3. Create a test release on test connector repo via UI
+3. Create a test release on `ConductorOne/baton-github-test` via UI
 4. Wait for workflow to complete
 5. Validate outputs:
    ```bash
-   ./scripts/validate-release-artifacts.sh ConductorOne/baton-github-test v0.1.xxx
+   EXPECTED_WORKFLOW_REF='ConductorOne/github-workflows/.github/workflows/release.yaml@refs/heads/your-branch' \
+     ./scripts/validate-release-artifacts.sh ConductorOne/baton-github-test v0.1.xxx
    ```
 
 ### Local Tool and Source Integrity Checks
