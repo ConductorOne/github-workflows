@@ -322,7 +322,7 @@ jobs:
       id-token: write
       actions: read
       checks: read
-    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@<reviewed-commit-sha>
+    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
 ```
 
 The Homebrew tap token migration is deferred pending an organization administrator:
