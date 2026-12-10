@@ -33,6 +33,12 @@ Validates workflow inputs before proceeding:
 
 Resolves the exact SHA of the shared workflow, then uses the pinned workflow source to normalize `go_main_package` and `brew_tap`. An omitted main package becomes `./cmd/<repository-name>`; a root package uses `./`. The workflow rejects non-relative package paths and tap values containing a path separator. The pinned reference is embedded in all provenance attestations, ensuring verifiability.
 
+Before any publishing job can run, this job checks the runner-attested
+`${{ job.workflow_ref }}` and caller `${{ github.repository }}`. Production
+callers must use the shared release workflow at `refs/tags/v4`; only
+`ConductorOne/baton-github-test` may use another branch, tag, or full commit SHA
+of that same workflow. Artifact verification repeats this check.
+
 Before option normalization, the pinned checkout validates `dockerfile_template`,
 `msi_wxs_path`, `windows_pre_build_script`, and trimmed `docker_extra_files`
 entries through `scripts/validate-safe-relative-path.sh`. The helper has the
@@ -322,7 +328,7 @@ jobs:
       id-token: write
       actions: read
       checks: read
-    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@<reviewed-commit-sha>
+    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
 ```
 
 The Homebrew tap token migration is deferred pending an organization administrator:
@@ -458,6 +464,14 @@ All signatures use Sigstore's keyless signing:
   endpoint and Fulcio fail transiently under load and a repeated signing
   call is harmless
 
+Each archive, MSI installer, and the unified checksums file is signed with
+`cosign sign-blob --bundle <file>.sigstore.json --new-bundle-format`. The bundle
+contains the signature, certificate, and transparency-log proof; new releases
+do not produce per-file `.sig` or `.cert` sidecars. Each asset's `signatureHref`
+names that bundle and `certificateHref` is unset. The manifest's own bundle
+and detached pair, provenance/SBOM bundles, and image signing/attestation are
+unchanged.
+
 ### Provenance Attestations
 
 Every artifact includes SLSA v1 provenance that links it to:
@@ -486,7 +500,7 @@ MSI installers are built using WiX Toolset with GoReleaser Pro:
 The MSI uses a WiX-compatible version format (`x.x.x.0`) since WiX doesn't support semver prerelease suffixes.
 
 Both Windows zip and MSI have:
-- Cosign signatures (`.sig`, `.cert`)
+- Cosign signature bundles (`.sigstore.json`)
 - SLSA provenance attestations
 - SBOM attestations
 
@@ -497,19 +511,32 @@ Windows artifacts have Sigstore signatures, not Windows Authenticode signatures.
 Anyone can verify artifacts using cosign:
 
 ```bash
+# Expected caller/source repository (not the shared workflow repository)
+REPOSITORY=ConductorOne/baton-foo
+
+# Verify an archive (the same command verifies the checksums file)
+cosign verify-blob \
+  --bundle artifact.zip.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$' \
+  --certificate-github-workflow-repository "$REPOSITORY" \
+  artifact.zip
+
 # Verify binary provenance
 cosign verify-blob-attestation \
   --bundle artifact.provenance.sigstore.json \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$' \
+  --certificate-github-workflow-repository "$REPOSITORY" \
   artifact.zip
 
 # Verify image provenance
 cosign verify-attestation \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
+  --certificate-identity-regexp '^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$' \
+  --certificate-github-workflow-repository "$REPOSITORY" \
   public.ecr.aws/conductorone/baton-foo@sha256:abc123
 ```
 
@@ -518,9 +545,34 @@ cosign verify-attestation \
 All attestations are signed with a certificate containing:
 
 - **Issuer:** `https://token.actions.githubusercontent.com`
-- **Identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@<ref>`
+- **Identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`
+- **GitHub workflow repository:** the caller repository, e.g. `ConductorOne/baton-foo`
 
-Verification requires matching both issuer and identity pattern.
+Verification requires the issuer, exact anchored workflow identity, and expected
+caller/source repository. The workflow identity alone proves **"built by the
+release workflow"**, not **"released by this repository"**: another repository can
+invoke the same shared workflow. Every verification uses
+`--certificate-github-workflow-repository <owner>/<repository>` to reject a
+certificate from a different source repository. The release job passes the
+trusted run context `${{ github.repository }}` as `EXPECTED_REPOSITORY`; the
+validator never takes this expectation from the downloaded manifest or the
+`release_storage_name` alias. CLI callers default to their `ORG/REPO` argument.
+
+The `determine-workflows-ref` job enforces the workflow-ref and caller-repository
+policy before any publishing job runs. The `verify-release` job also passes the
+runner-attested `${{ job.workflow_ref }}` as `EXPECTED_WORKFLOW_REF` to the
+artifact validator. Ordinary callers must use
+`ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`;
+the validator independently rejects branch, SHA, and other tag refs before
+fetching the manifest or artifacts for post-publish verification.
+Only the exact test-lane caller repository `ConductorOne/baton-github-test` may
+use a different ref of that same shared release workflow. The validator
+regex-escapes and anchors the expected identity for both lanes; a storage-name
+alias, lookalike repository, or different owner cannot select the test lane.
+CLI callers default to the production v4 ref; verifying a test-lane release
+requires its `ORG/REPO` and an explicit `EXPECTED_WORKFLOW_REF` for the reviewed
+workflow ref. Issuer and caller repository checks remain mandatory for every
+verification, including test releases.
 
 ## Directory Structure
 
@@ -542,27 +594,24 @@ releases/{org}/{release_storage_name}/{tag}/
 ├── manifest.json
 ├── manifest.json.sig
 ├── manifest.json.cert
+├── manifest.json.sigstore.json
 ├── baton-foo_1.0.0_checksums.txt
-├── baton-foo_1.0.0_checksums.txt.sig
-├── baton-foo_1.0.0_checksums.txt.cert
+├── baton-foo_1.0.0_checksums.txt.sigstore.json
+├── baton-foo_1.0.0_checksums.txt.provenance.sigstore.json
 ├── baton-foo-v1.0.0-darwin-arm64.zip
-├── baton-foo-v1.0.0-darwin-arm64.zip.sig
-├── baton-foo-v1.0.0-darwin-arm64.zip.cert
+├── baton-foo-v1.0.0-darwin-arm64.zip.sigstore.json
 ├── baton-foo-v1.0.0-darwin-arm64.zip.provenance.sigstore.json
 ├── baton-foo-v1.0.0-darwin-arm64.zip.sbom.sigstore.json
 ├── baton-foo-v1.0.0-linux-amd64.tar.gz
-├── baton-foo-v1.0.0-linux-amd64.tar.gz.sig
-├── baton-foo-v1.0.0-linux-amd64.tar.gz.cert
+├── baton-foo-v1.0.0-linux-amd64.tar.gz.sigstore.json
 ├── baton-foo-v1.0.0-linux-amd64.tar.gz.provenance.sigstore.json
 ├── baton-foo-v1.0.0-linux-amd64.tar.gz.sbom.sigstore.json
 ├── baton-foo-v1.0.0-windows-amd64.zip
-├── baton-foo-v1.0.0-windows-amd64.zip.sig
-├── baton-foo-v1.0.0-windows-amd64.zip.cert
+├── baton-foo-v1.0.0-windows-amd64.zip.sigstore.json
 ├── baton-foo-v1.0.0-windows-amd64.zip.provenance.sigstore.json
 ├── baton-foo-v1.0.0-windows-amd64.zip.sbom.sigstore.json
 ├── baton-foo_v1.0.0_windows_amd64.msi
-├── baton-foo_v1.0.0_windows_amd64.msi.sig
-├── baton-foo_v1.0.0_windows_amd64.msi.cert
+├── baton-foo_v1.0.0_windows_amd64.msi.sigstore.json
 ├── baton-foo_v1.0.0_windows_amd64.msi.provenance.sigstore.json
 ├── baton-foo_v1.0.0_windows_amd64.msi.sbom.sigstore.json
 └── ...
@@ -589,21 +638,25 @@ calling a live connector.
 
 Use test connectors for validation:
 
-- `ConductorOne/baton-runner` - Custom WXS template testing (via `msi_wxs_path` at `ci/app.wxs`)
-- `ConductorOne/baton-github-test` - Default WXS template testing
+- `ConductorOne/baton-github-test` - The only caller permitted to test branch,
+  SHA, or non-v4 tag refs; supports default and custom WXS template testing
+  (via `msi_wxs_path` at `ci/app.wxs`).
+- `ConductorOne/baton-runner` - Custom WXS template testing on the production
+  `refs/tags/v4` workflow only; it cannot test workflow branch or SHA refs.
 
 ### Testing Process
 
 1. Make workflow changes on a branch
-2. Point test repo at your branch:
+2. Point `ConductorOne/baton-github-test` at your branch:
    ```yaml
    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@your-branch
    ```
-3. Create a test release on test connector repo via UI
+3. Create a test release on `ConductorOne/baton-github-test` via UI
 4. Wait for workflow to complete
 5. Validate outputs:
    ```bash
-   ./scripts/validate-release-artifacts.sh ConductorOne/baton-github-test v0.1.xxx
+   EXPECTED_WORKFLOW_REF='ConductorOne/github-workflows/.github/workflows/release.yaml@refs/heads/your-branch' \
+     ./scripts/validate-release-artifacts.sh ConductorOne/baton-github-test v0.1.xxx
    ```
 
 ### Local Tool and Source Integrity Checks
@@ -658,6 +711,20 @@ The `scripts/validate-release-artifacts.sh` script validates:
 
 Exit codes: `0` = all passed, `1` = failures
 
+Per-file verification follows the manifest: a `signatureHref` ending in
+`.sigstore.json` requires bundle verification; detached `.sig` plus
+`certificateHref` references still use detached verification. A declared bundle
+that is missing or invalid fails without trying a detached pair. The same
+workflow identity and repository checks apply to both forms and to the
+manifest, provenance, SBOM, and image attestations.
+
+`bash scripts/test-validate-release-artifacts.sh` covers both forms, missing
+and invalid bundles without fallback, every verification's identity/repository
+flags, and retry counts. `python3 scripts/test-per-file-bundles.py` exercises the
+manifest generators and upload steps against a complete local release fixture.
+For the real cosign v2.6.6 compatibility/repository-negative smoke, run
+`COSIGN_BIN=/path/to/cosign bash scripts/test-per-file-bundles-real.sh`.
+
 Each cosign verification is retried on failure, three attempts with a 10 s
 then 20 s wait by default (`COSIGN_VERIFY_ATTEMPTS`, `COSIGN_VERIFY_DELAY`),
 since Rekor and the certificate transparency log time out and rate-limit
@@ -667,16 +734,20 @@ check.
 ### Manual Verification
 
 ```bash
-# Download and verify binary provenance
-curl -LO "https://dist.conductorone.com/releases/ConductorOne/baton-github-test/v0.1.102/baton-github-test-v0.1.102-darwin-arm64.zip"
-curl -LO "https://dist.conductorone.com/releases/ConductorOne/baton-github-test/v0.1.102/baton-github-test-v0.1.102-darwin-arm64.zip.provenance.sigstore.json"
+# Use a release built by the pinned v4 workflow.
+VERSION=vX.Y.Z
+ARTIFACT="baton-foo-${VERSION}-darwin-arm64.zip"
+BASE="https://dist.conductorone.com/releases/ConductorOne/baton-foo/${VERSION}"
+curl -fLO "$BASE/$ARTIFACT"
+curl -fLO "$BASE/$ARTIFACT.provenance.sigstore.json"
 
 cosign verify-blob-attestation \
-  --bundle baton-github-test-v0.1.102-darwin-arm64.zip.provenance.sigstore.json \
+  --bundle "$ARTIFACT.provenance.sigstore.json" \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
-  baton-github-test-v0.1.102-darwin-arm64.zip
+  --certificate-identity-regexp '^https://github\.com/ConductorOne/github-workflows/\.github/workflows/release\.yaml@refs/tags/v4$' \
+  --certificate-github-workflow-repository ConductorOne/baton-foo \
+  "$ARTIFACT"
 ```
 
 ### MSI Installation Testing

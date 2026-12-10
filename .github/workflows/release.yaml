@@ -201,6 +201,20 @@ jobs:
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
 
+      - name: Validate release workflow ref
+        env:
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+          EXPECTED_WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          if [[ "$EXPECTED_REPOSITORY" != "ConductorOne/baton-github-test" && "$EXPECTED_WORKFLOW_REF" != "ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4" ]]; then
+            echo "::error::Only ConductorOne/baton-github-test may use a workflow ref other than refs/tags/v4"
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_WORKFLOW_REF" =~ ^ConductorOne/github-workflows/\.github/workflows/release\.yaml@(refs/(heads|tags)/[^[:cntrl:][:space:]]+|[0-9a-f]{40})$ ]]; then
+            echo "::error::EXPECTED_WORKFLOW_REF must identify the shared release workflow at a branch, tag, or full commit SHA"
+            exit 1
+          fi
+
       - name: Validate dockerfile_template has safe path
         if: inputs.dockerfile_template != ''
         working-directory: _workflows
@@ -1401,8 +1415,8 @@ jobs:
           # Sign the checksums file
           echo "Signing checksums file..."
           ../scripts/cosign-retry.sh sign-blob --yes "./${CHECKSUMS_FILE}" \
-            --output-signature "./${CHECKSUMS_FILE}.sig" \
-            --output-certificate "./${CHECKSUMS_FILE}.cert"
+            --bundle "./${CHECKSUMS_FILE}.sigstore.json" \
+            --new-bundle-format
 
           # Generate provenance predicate
           PREDICATE_FILE="checksums-predicate.json"
@@ -1501,8 +1515,7 @@ jobs:
           }
 
           upload_checksum_file "${CHECKSUMS_FILE}" "text/plain"
-          upload_checksum_file "${CHECKSUMS_FILE}.sig" "application/octet-stream"
-          upload_checksum_file "${CHECKSUMS_FILE}.cert" "application/x-pem-file"
+          upload_checksum_file "${CHECKSUMS_FILE}.sigstore.json" "application/json"
           upload_checksum_file "${CHECKSUMS_FILE}.provenance.sigstore.json" "application/json"
           echo "✅ Checksums file and signatures uploaded"
 
@@ -1772,6 +1785,8 @@ jobs:
           ORG_REPO: ${{ github.event.repository.owner.login }}/${{ github.event.repository.name }}
           VERSION: ${{ inputs.tag }}
           RELEASE_STORAGE_NAME: ${{ inputs.release_storage_name }}
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+          EXPECTED_WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           ./scripts/validate-release-artifacts.sh "$ORG_REPO" "$VERSION" "$RELEASE_STORAGE_NAME"
 

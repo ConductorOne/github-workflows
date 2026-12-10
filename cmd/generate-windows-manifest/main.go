@@ -141,18 +141,12 @@ func buildAsset(filePath, filename, mediaType, baseURL, distDir string) (*pb.Ass
 	sizeBytes := info.Size()
 	href := fmt.Sprintf("%s/%s", baseURL, filename)
 
-	// Check for signature and certificate files (all in dist root after flatten step)
-	var signatureHref, certificateHref *string
-	sigPath := filepath.Join(distDir, filename+".sig")
-	if _, err := os.Stat(sigPath); err == nil {
-		s := fmt.Sprintf("%s/%s.sig", baseURL, filename)
-		signatureHref = &s
+	if bundle, err := os.Stat(filepath.Join(distDir, filename+".sigstore.json")); err != nil {
+		return nil, fmt.Errorf("getting signature bundle: %w", err)
+	} else if !bundle.Mode().IsRegular() {
+		return nil, fmt.Errorf("signature bundle for %s is not a regular file", filename)
 	}
-	certPath := filepath.Join(distDir, filename+".cert")
-	if _, err := os.Stat(certPath); err == nil {
-		c := fmt.Sprintf("%s/%s.cert", baseURL, filename)
-		certificateHref = &c
-	}
+	signatureHref := href + ".sigstore.json"
 
 	// Build attestations array
 	var attestations []*pb.AttestationDescriptor
@@ -184,14 +178,13 @@ func buildAsset(filePath, filename, mediaType, baseURL, distDir string) (*pb.Ass
 	}
 
 	return pb.Asset_builder{
-		Filename:        &filename,
-		MediaType:       &mediaType,
-		SizeBytes:       &sizeBytes,
-		Sha256:          &hash,
-		Href:            &href,
-		SignatureHref:   signatureHref,
-		CertificateHref: certificateHref,
-		Attestations:    attestations,
+		Filename:      &filename,
+		MediaType:     &mediaType,
+		SizeBytes:     &sizeBytes,
+		Sha256:        &hash,
+		Href:          &href,
+		SignatureHref: &signatureHref,
+		Attestations:  attestations,
 	}.Build(), nil
 }
 

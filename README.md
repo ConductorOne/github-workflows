@@ -387,7 +387,8 @@ git tag v4.0.1 && git push origin v4.0.1
 git tag -f v4 v4.0.1 && git push origin v4 --force
 ```
 
-To test changes, point a connector at your branch:
+To test release changes, point only `ConductorOne/baton-github-test` at your
+branch. Other caller repositories must use `release.yaml@v4`:
 
 ```yaml
 permissions:
