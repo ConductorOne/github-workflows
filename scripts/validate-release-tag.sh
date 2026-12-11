@@ -41,14 +41,15 @@ fi
 # Encode branch names such as release/main as a single compare base parameter.
 base=$(jq -rn --arg branch "$DEFAULT_BRANCH" '$branch | @uri')
 if ! comparison=$(curl --fail --silent --show-error \
+  --connect-timeout 10 --max-time 30 \
   --header "Authorization: Bearer $GH_TOKEN" \
   --header 'Accept: application/vnd.github+json' \
   --header 'X-GitHub-Api-Version: 2022-11-28' \
   "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${base}...${GITHUB_SHA}"); then
   api_error 'compare request failed'
 fi
-if ! jq -e 'type == "object" and (.ahead_by | type == "number") and
-  (.status == "ahead" or .status == "behind" or .status == "identical" or .status == "diverged")' \
+if ! jq -e -s 'length == 1 and (.[0] | type == "object" and (.ahead_by | type == "number") and
+  (.status == "ahead" or .status == "behind" or .status == "identical" or .status == "diverged"))' \
   <<< "$comparison" >/dev/null 2>&1; then
   api_error 'invalid compare response'
 fi

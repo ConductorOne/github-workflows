@@ -79,6 +79,10 @@ class ReleaseTagTests(unittest.TestCase):
             ("unknown status", {}, {"status": "unknown", "ahead_by": 0}, 0, "api", 1),
             ("missing status", {}, {"ahead_by": 0}, 0, "api", 1),
             ("malformed JSON", {}, "not JSON", 0, "api", 1),
+            ("empty body", {}, "", 0, "api", 1),
+            ("whitespace body", {}, " \t\n\r ", 0, "api", 1),
+            ("multiple JSON values", {}, '{"status":"behind","ahead_by":0}\n{"status":"behind","ahead_by":0}', 0, "api", 1),
+            ("request timeout", {}, "", 28, "api", 1),
             ("empty default branch", {"DEFAULT_BRANCH": ""}, {}, 0, "api", 0),
             ("behind", {}, {"status": "behind", "ahead_by": 0}, 0, None, 1),
             ("identical", {}, {"status": "identical", "ahead_by": 0}, 0, None, 1),
@@ -138,6 +142,8 @@ exit "$HTTP_STATUS"
                     self.assertEqual(args[-1], f"https://api.github.com/repos/example/connector/compare/{branch}...{SHA}", name)
                     self.assertIn("Authorization: Bearer fixture-job-token", args, name)
                     self.assertIn("--fail", args, name)
+                    self.assertEqual(args[args.index("--connect-timeout") + 1], "10", name)
+                    self.assertEqual(args[args.index("--max-time") + 1], "30", name)
                     self.assertNotIn("--retry", args, name)
 
     def test_validation_matrix(self):
@@ -228,6 +234,9 @@ exit "$HTTP_STATUS"
             "known status": ('.status == "diverged"', 'true'),
             "empty branch": ("api_error 'default branch is empty'", 'exit 0'),
             "ancestry": ("jq -e '.ahead_by == 0'", "jq -e '.ahead_by >= 0'"),
+            "single response": ('length == 1', 'length >= 0'),
+            "connect timeout": ('--connect-timeout 10', '--connect-timeout 11'),
+            "request timeout": ('--max-time 30', '--max-time 31'),
         }
         with tempfile.TemporaryDirectory() as temp:
             script = Path(temp) / "mutated.sh"
