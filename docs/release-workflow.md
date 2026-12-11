@@ -283,6 +283,7 @@ with a 10-second connect limit and a 90-second total transfer limit. Between
 attempts they wait 10, 30, 60 and 120 seconds: the worst case is **670 seconds per
 failing tool** (five 90-second transfers plus 220 seconds of waits), before
 verification/extraction. Each install step is capped by `timeout-minutes: 15`.
+A `timeout-minutes` kill produces no next-action annotation.
 Every completed download is checked against the locked hash before extraction;
 a checksum mismatch is never retried and must be reported, not re-run.
 

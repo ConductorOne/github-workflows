@@ -157,6 +157,12 @@ for command in sign sign-blob attest attest-blob; do
       [[ "$status" -eq 3 && "$count" -eq 1 && ! -f "$sleep_calls" ]]
       expect_stderr "$FAKE_COSIGN_ERROR"
       expect_stderr "::error::the identity-token service returned an invalid response; re-run failed jobs after a few minutes; do not re-run all jobs"
+
+      # A foreign context after the correct command prefix is not a token error.
+      export FAKE_COSIGN_ERROR="Error: ${prefix}tlog: $chain"
+      run_retry 1000 3 10 "$command" --yes artifact
+      [[ "$status" -eq 3 && "$count" -eq 3 ]]
+      [[ "$stderr" != *"::error::"* ]]
     done
 
     # A literal input can contain the entire chain; its unrelated error retries.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run a release hook exactly once; add next-action diagnostics, never a retry.
+# Output is buffered: content/status are unchanged, but stream interleaving is lost.
 set -euo pipefail
 if [[ $# -eq 0 ]]; then
   echo 'Usage: run-once.sh COMMAND ARGS...' >&2

@@ -2,6 +2,7 @@
 """Single-call hook and registry-token diagnostics, with no signing credentials."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -63,6 +64,13 @@ exit "$STATUS"
         self.assertEqual(result.returncode, int(self.env["STATUS"]))
         self.assertEqual(result.stdout, self.env["STDOUT"].encode())
         return result
+
+    def test_deprecated_root_template_unchanged(self) -> None:
+        # v1/v2 fetch only this file, without the v4 helper scripts checkout.
+        self.assertEqual(
+            hashlib.sha256((ROOT / ".goreleaser-template.yaml").read_bytes()).hexdigest(),
+            "e2e26e0316c080c91104d5b14e6751cb672f37f8ef8996d66bfe459aa604c776",
+        )
 
     def test_run_once_output_status_and_diagnostics(self) -> None:
         for command in ("sign-blob", "sign", "attest", "attest-blob"):
