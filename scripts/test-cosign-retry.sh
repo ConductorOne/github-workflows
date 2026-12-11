@@ -13,7 +13,7 @@ stub_dir="${tmp_dir}/bin"
 mkdir -p "$stub_dir"
 
 # cosign stub: counts calls, records its arguments, fails the first
-# FAKE_COSIGN_FAIL_FIRST calls with exit 3 and an OIDC-style error on stderr,
+# FAKE_COSIGN_FAIL_FIRST calls with exit 3 and a diagnostic on stderr,
 # then succeeds and prints on stdout.
 cat > "${stub_dir}/cosign" <<'FAKE_COSIGN'
 #!/usr/bin/env bash
@@ -25,10 +25,10 @@ n=$((n + 1))
 printf '%s\n' "$n" > "$FAKE_COSIGN_CALLS"
 printf '%s\n' "$@" > "$FAKE_COSIGN_ARGS"
 if [[ "$n" -le "${FAKE_COSIGN_FAIL_FIRST:-0}" ]]; then
-  echo "Error: getting signer: getting key from Fulcio: fetching ambient OIDC credentials: invalid character 'u' looking for beginning of value" >&2
+  printf '%s\n' "${FAKE_COSIGN_ERROR:-Error: getting signer: getting key from Fulcio: unrelated failure}" >&2
   exit 3
 fi
-echo "signed"
+printf '%s' "${FAKE_COSIGN_SUCCESS:-signed}"
 exit 0
 FAKE_COSIGN
 
@@ -135,5 +135,58 @@ if [[ $status -ne 2 || "$count" -ne 0 ]]; then
   exit 1
 fi
 expect_stderr "Usage: cosign-retry.sh COSIGN_ARGS..."
+
+# Actual v2.6.6 outer contexts, plus the earlier ambient-token chain.
+chains=(
+  "getting key from Fulcio: reading id token: fetching ambient OIDC credentials: invalid character 'u' looking for beginning of value"
+  "getting key from Fulcio: fetching ambient OIDC credentials: invalid character 'u' looking for beginning of value"
+  "getting key from Fulcio: retrieving cert: error obtaining token: expired_token"
+  "getting key from Fulcio: retrieving cert: go-jose/go-jose: compact JWS format must have three parts"
+)
+for command in sign sign-blob attest attest-blob; do
+  for chain in "${chains[@]}"; do
+    case "$command" in
+      sign) prefixes=("signing [artifact]: " "signing [artifact]: signing digest: getting Fulcio signer: " "signing [artifact]: getting Fulcio signer: " "signing [artifact]: getting signer: ") ;;
+      sign-blob) prefixes=("signing artifact: " "signing artifact: getting Fulcio signer: " "signing artifact: getting signer: ") ;;
+      attest) prefixes=("signing artifact: getting signer: " "signing artifact: getting Fulcio signer: " "getting signer: " "getting Fulcio signer: ") ;;
+      *) prefixes=("getting signer: " "getting Fulcio signer: ") ;;
+    esac
+    for prefix in "${prefixes[@]}"; do
+      export FAKE_COSIGN_ERROR="Error: $prefix$chain"
+      run_retry 1000 3 10 "$command" --yes artifact
+      [[ "$status" -eq 3 && "$count" -eq 1 && ! -f "$sleep_calls" ]]
+      expect_stderr "$FAKE_COSIGN_ERROR"
+      expect_stderr "::error::the identity-token service returned an invalid response; re-run failed jobs after a few minutes; do not re-run all jobs"
+
+      # A foreign context after the correct command prefix is not a token error.
+      export FAKE_COSIGN_ERROR="Error: ${prefix}tlog: $chain"
+      run_retry 1000 3 10 "$command" --yes artifact
+      [[ "$status" -eq 3 && "$count" -eq 3 ]]
+      [[ "$stderr" != *"::error::"* ]]
+    done
+
+    # A literal input can contain the entire chain; its unrelated error retries.
+    filename="name: $chain"
+    if [[ "$command" = sign ]]; then
+      export FAKE_COSIGN_ERROR="Error: signing [$filename]: permission denied"
+    else
+      export FAKE_COSIGN_ERROR="Error: signing $filename: permission denied"
+    fi
+    run_retry 1000 3 10 "$command" --yes "$filename"
+    [[ "$status" -eq 3 && "$count" -eq 3 ]]
+
+    # Only the final Error line counts, and unrelated command contexts do not.
+    FAKE_COSIGN_ERROR="$(printf 'Error: getting signer: %s\nError: unrelated: %s' "$chain" "$chain")"
+    export FAKE_COSIGN_ERROR
+    run_retry 1000 3 10 "$command" artifact
+    [[ "$status" -eq 3 && "$count" -eq 3 ]]
+
+    export FAKE_COSIGN_SUCCESS="Error: getting signer: $chain"
+    run_retry 0 3 10 "$command" artifact
+    [[ "$status" -eq 0 && "$count" -eq 1 && "$stdout" = "$FAKE_COSIGN_SUCCESS" ]]
+    [[ "$stderr" != *"::error::"* ]]
+  done
+done
+unset FAKE_COSIGN_ERROR FAKE_COSIGN_SUCCESS
 
 echo "cosign-retry tests passed"

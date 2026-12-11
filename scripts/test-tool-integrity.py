@@ -133,9 +133,62 @@ class IntegrityTests(unittest.TestCase):
                     installed = dest / self.archive_member(tool, platform)
                     self.assertTrue(installed.is_file())
                     self.assertIn(str(installed.parent), self.path_file.read_text().splitlines())
-                    self.assertIn("--retry 5 --retry-delay 2 --retry-all-errors", self.calls.read_text())
+                    self.assertIn("--connect-timeout 10 --max-time 90", self.calls.read_text())
                     if tool == "go":
                         self.assertIn(f"GOROOT={dest}/go", self.env_file.read_text())
+
+    def test_installer_bounded_download_backoff(self) -> None:
+        for case, failures in (("third", 2), ("exhausted", 5), ("bad-hash", 2)):
+            for system, platform in (("Linux", "linux/amd64"), ("Darwin", "darwin/arm64")):
+                with self.subTest(case=case, system=system):
+                    archive = self.fixture_download("syft", platform)
+                    row = next(line.split() for line in self.lock.read_text().splitlines()
+                               if line.startswith("syft ") and line.split()[2] == platform)
+                    if case == "bad-hash":
+                        archive.write_bytes(archive.read_bytes() + b"tampered")
+                    for path in (self.calls, self.root / "count"):
+                        path.unlink(missing_ok=True)
+                    self.env.update(TEST_OS=system, TEST_ARCH="arm64" if system == "Darwin" else "x86_64",
+                                    FAILURES=str(failures), COUNT=str(self.root / "count"))
+                    self.executable("curl", '''
+[[ "$#" = 8 && "$1" = -sSfL && "$2" = --connect-timeout && "$3" = 10 &&
+   "$4" = --max-time && "$5" = 90 && "$6" = -o ]]
+[[ -f "$7" && ! -s "$7" ]] || { echo 'partial file not cleared' >&2; exit 99; }
+n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNT"
+printf 'download %s\\n' "$8" >> "$CALLS"
+if (( n <= FAILURES )); then printf partial > "$7"; exit 22; fi
+cp "$ARCHIVE" "$7"
+''')
+                    self.executable("sleep", 'printf "sleep %s\\n" "$1" >> "$CALLS"\n')
+                    verifier = "shasum" if system == "Darwin" else "sha256sum"
+                    real_verifier = shutil.which(verifier)
+                    self.executable(verifier, f'''
+input=$(cat)
+printf 'verify %s\\n' "$input" >> "$CALLS"
+printf '%s\\n' "$input" | "{real_verifier}" "$@"
+''')
+                    dest = self.root / f"{case}-{system}"
+                    result = self.run_script("install-tool.sh", "syft", dest, ok=case == "third")
+                    lines = self.calls.read_text().splitlines()
+                    attempts = 5 if case == "exhausted" else 3
+                    self.assertEqual(lines.count(f"download {row[4]}"), attempts)
+                    self.assertEqual([line for line in lines if line.startswith("sleep ")],
+                                     [f"sleep {n}" for n in (10, 30, 60, 120)[:attempts - 1]])
+                    verifies = [line for line in lines if line.startswith("verify ")]
+                    if case == "exhausted":
+                        self.assertEqual(result.returncode, 22)
+                        self.assertIn("the download source is failing; re-run failed jobs after a few minutes; do not re-run all jobs", result.stderr)
+                        self.assertEqual(verifies, [])
+                    else:
+                        self.assertEqual(len(verifies), 1)
+                        self.assertTrue(verifies[0].startswith(f"verify {row[3]}  "))
+                    if case == "third":
+                        self.assertGreater(lines.index("tar"), lines.index(verifies[0]))
+                    else:
+                        self.assertNotIn("tar", lines)
+                        self.assertFalse(dest.exists())
+                    if case == "bad-hash":
+                        self.assertIn("this may indicate tampering; do not re-run; report it", result.stderr)
 
     def test_go_linux_arm64_verified_install(self) -> None:
         for machine in ("aarch64", "arm64"):
@@ -532,21 +585,51 @@ esac
                        if line.startswith("node ") and line.split()[2] == "windows/amd64")
         harness = """
 $ErrorActionPreference = 'Stop'
-function Invoke-WebRequest {
-    param([string]$Uri, [string]$OutFile, [int]$MaximumRetryCount, [int]$RetryIntervalSec)
-    if ($MaximumRetryCount -ne 5 -or $RetryIntervalSec -ne 2) { throw 'retry policy mismatch' }
-    Add-Content -LiteralPath $env:CALLS -Value "download $Uri"
-    Copy-Item -LiteralPath $env:ARCHIVE -Destination $OutFile
+$global:fixtureDownloads = 0
+function curl.exe {
+    if ($args.Count -ne 8 -or ($args[0..5] -join ' ') -cne '-sSfL --connect-timeout 10 --max-time 90 -o') {
+        throw 'transfer limits mismatch'
+    }
+    $archive = $args[6]
+    if (-not (Test-Path $archive) -or (Get-Item $archive).Length -ne 0) { throw 'partial file not cleared' }
+    $global:fixtureDownloads++
+    Add-Content -LiteralPath $env:CALLS -Value "download $($args[7])"
+    if ($global:fixtureDownloads -le [int]$env:FAILURES) {
+        [System.IO.File]::WriteAllText($archive, 'partial')
+        $global:LASTEXITCODE = 22
+    } else {
+        Copy-Item -LiteralPath $env:ARCHIVE -Destination $archive
+        $global:LASTEXITCODE = 0
+    }
+}
+function Start-Sleep {
+    param([int]$Seconds)
+    Add-Content -LiteralPath $env:CALLS -Value "sleep $Seconds"
+}
+function Get-FileHash {
+    param([string]$Algorithm, [string]$Path)
+    Add-Content -LiteralPath $env:CALLS -Value "verify $env:EXPECTED"
+    Microsoft.PowerShell.Utility\\Get-FileHash -Algorithm $Algorithm -Path $Path
+}
+function Expand-Archive {
+    param([string]$Path, [string]$DestinationPath, [switch]$Force)
+    Add-Content -LiteralPath $env:CALLS -Value 'extract'
+    Microsoft.PowerShell.Archive\\Expand-Archive -Path $Path -DestinationPath $DestinationPath -Force:$Force
 }
 & $env:INSTALLER -Tool node -DestDir $env:INSTALL_DEST
+# -Command otherwise maps a called script's nonzero exit to 1; -File does not.
+exit $LASTEXITCODE
 """
-        for case in ("valid", "bad-hash", "bad-layout", "bad-url"):
+        for case in ("valid", "third", "exhausted", "bad-hash", "bad-layout", "bad-url"):
             with self.subTest(case=case):
                 self.lock.write_text(original)
                 member = "unexpected-node/node.exe" if case == "bad-layout" else None
                 archive = self.fixture_download("node", "windows/amd64", member=member)
                 if case == "bad-hash":
                     archive.write_bytes(archive.read_bytes() + b"tampered")
+                row = next(line.split() for line in self.lock.read_text().splitlines()
+                           if line.startswith("node ") and line.split()[2] == "windows/amd64")
+                failures = 5 if case == "exhausted" else 2 if case in ("third", "bad-hash") else 0
                 if case == "bad-url":
                     self.lock.write_text(self.lock.read_text().replace(
                         f"node-{version}-win-x64.zip", "unexpected-node.zip"))
@@ -554,10 +637,11 @@ function Invoke-WebRequest {
                     path.unlink(missing_ok=True)
                 dest = self.root / case
                 env = dict(self.env, TOOL_LOCK_FILE=str(self.lock),
-                           INSTALLER=str(self.action_dir / "install-tool.ps1"), INSTALL_DEST=str(dest))
+                           INSTALLER=str(self.action_dir / "install-tool.ps1"), INSTALL_DEST=str(dest),
+                           FAILURES=str(failures), EXPECTED=row[3])
                 result = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", harness],
                                         env=env, text=True, capture_output=True)
-                if case == "valid":
+                if case in ("valid", "third"):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     package = dest / f"node-{version}-win-x64"
                     self.assertTrue((package / "node.exe").is_file())
@@ -568,10 +652,26 @@ function Invoke-WebRequest {
                 else:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertFalse(self.path_file.exists())
-                    if case in ("bad-hash", "bad-url"):
+                    if case in ("bad-hash", "bad-url", "exhausted"):
                         self.assertFalse(dest.exists(), "must reject before extraction")
                     if case == "bad-url":
                         self.assertFalse(self.calls.exists(), "must reject before downloading")
+                if case != "bad-url":
+                    lines = self.calls.read_text(encoding="utf-8-sig").splitlines()
+                    attempts = 5 if case == "exhausted" else failures + 1
+                    self.assertEqual(lines.count(f"download {row[4]}"), attempts)
+                    self.assertEqual([line for line in lines if line.startswith("sleep ")],
+                                     [f"sleep {n}" for n in (10, 30, 60, 120)[:attempts - 1]])
+                    self.assertEqual(lines.count(f"verify {row[3]}"), 0 if case == "exhausted" else 1)
+                    if case in ("valid", "third", "bad-layout"):
+                        self.assertGreater(lines.index("extract"), lines.index(f"verify {row[3]}"))
+                    else:
+                        self.assertNotIn("extract", lines)
+                if case == "exhausted":
+                    self.assertEqual(result.returncode, 22)
+                    self.assertIn("the download source is failing; re-run failed jobs after a few minutes; do not re-run all jobs", result.stdout)
+                if case == "bad-hash":
+                    self.assertIn("this may indicate tampering; do not re-run; report it", result.stdout)
 
     def test_action_empty_lock_input_resolves_in_action_context(self) -> None:
         self.fixture_download("node", "linux/amd64")

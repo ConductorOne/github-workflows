@@ -82,6 +82,8 @@ def main() -> None:
         output = work / "_workflows/_output"
         output.mkdir(parents=True)
         (work / "_workflows/scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+        caller = work / "_caller"
+        caller.mkdir()
         dist = work / "dist"
         dist.mkdir()
         uploaded = work / "uploaded"
@@ -171,7 +173,7 @@ if "-o" in args:
                                 "{{ .Env.signature }}": str(artifact_dir / (name + ".sigstore.json"))}
                 args = [replacements.get(arg, arg) for arg in config["args"]]
                 args = [arg.replace("{{ .Env.signature }}", replacements["{{ .Env.signature }}"]) for arg in args]
-                run([config["cmd"], *args], cwd=work, env=env)
+                run([config["cmd"], *args], cwd=caller, env=env)
                 assert (artifact_dir / (name + ".sigstore.json")).is_file()
 
         checksums = "example_1.2.3_checksums.txt"

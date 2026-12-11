@@ -4,11 +4,10 @@
 # Usage: cosign-retry.sh COSIGN_ARGS...
 # Example: cosign-retry.sh attest-blob --yes --predicate p.json --type slsaprovenance1 --bundle out.json artifact.tar.gz
 #
-# Keyless signing asks GitHub's OIDC endpoint for a token and Fulcio for a
-# certificate on every call, and both fail transiently under load. Signing is
-# safe to repeat: a retry requests a fresh token and certificate, and a failed
-# attempt leaves nothing behind but an unused Rekor entry. stdout and stderr
-# pass through unchanged; the exit status is cosign's from the final attempt.
+# Existing retries are retained except for identity-token failures. This is not
+# an idempotence guarantee: a lost publication response can repeat an attestation.
+# stdout and stderr pass through unchanged; the exit status is cosign's from
+# the final attempt.
 #
 # COSIGN_RETRY_ATTEMPTS (default 3) and COSIGN_RETRY_DELAY (default 10, the
 # seconds before the second attempt, doubling after that) tune the retry.
@@ -28,15 +27,26 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=cosign-errors.sh
+source "$script_dir/cosign-errors.sh"
+diagnostics="$(mktemp)"
+trap 'rm -f "$diagnostics"' EXIT
+
 attempt=1
 while :; do
   status=0
-  cosign "$@" || status=$?
+  cosign "$@" 2> "$diagnostics" || status=$?
+  cat "$diagnostics" >&2
   if [[ $status -eq 0 ]]; then
     if [[ $attempt -gt 1 ]]; then
       echo "cosign-retry: succeeded on attempt $attempt of $attempts" >&2
     fi
     exit 0
+  fi
+  if cosign_identity_error "$diagnostics" "$@"; then
+    cosign_identity_action "$diagnostics"
+    exit "$status"
   fi
   if [[ $attempt -ge $attempts ]]; then
     exit "$status"
