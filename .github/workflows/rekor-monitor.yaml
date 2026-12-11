@@ -65,14 +65,18 @@ jobs:
           workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rekor-monitor.yaml" --jq '.id')"
           candidates="$(gh api --paginate --slurp \
             "repos/$GITHUB_REPOSITORY/actions/artifacts?name=rekor-monitor-state&per_page=100" |
-            jq -r '[.[].artifacts[] | select(.name == "rekor-monitor-state" and .expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | reverse | .[].workflow_run.id')"
+            jq -r '[.[].artifacts[] | select(.name == "rekor-monitor-state" and .expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | reverse | .[].workflow_run.id')"
           run_id=""
           candidate_dir=""
           trap 'if [ -n "$candidate_dir" ]; then rm -rf "$candidate_dir"; fi' EXIT
           while IFS= read -r candidate; do
             [ -n "$candidate" ] || continue
-            candidate_workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" --jq '.workflow_id')"
-            if [ "$candidate_workflow" = "$workflow_id" ]; then
+            candidate_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" \
+              --jq '[.workflow_id, .event, .head_branch, .head_repository.full_name] | @tsv')"
+            IFS=$'\t' read -r candidate_workflow candidate_event candidate_branch candidate_repository <<< "$candidate_run"
+            if [ "$candidate_workflow" = "$workflow_id" ] &&
+              { [ "$candidate_event" = schedule ] || [ "$candidate_event" = workflow_dispatch ]; } &&
+              [ "$candidate_branch" = main ] && [ "$candidate_repository" = "$GITHUB_REPOSITORY" ]; then
               candidate_dir="$(mktemp -d "./.rekor-state.XXXXXX")"
               if ! gh run download "$candidate" --repo "$GITHUB_REPOSITORY" \
                 --name rekor-monitor-state --dir "$candidate_dir"; then

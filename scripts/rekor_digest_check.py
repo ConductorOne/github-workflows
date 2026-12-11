@@ -136,6 +136,8 @@ def evaluate(entry, state, now, get=fetch):
            "run_identity_match": "UNKNOWN", "artifact_authorized": "UNKNOWN"}
     if entry.get("error"):
         row.update(status="INFORMATIONAL" if entry["error"] == "UNAUTHENTICATED-SAN" else "MONITOR-ERROR", reason=entry["error"])
+        if row["status"] == "MONITOR-ERROR":
+            state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
         return row
     if entry.get("kind") != "hashedrekord" or not entry.get("digest"):
         row.update(status="UNKNOWN", reason="opaque or unsupported signed payload; never compare payloadHash to artifact digest")
@@ -227,18 +229,19 @@ def main():
         for entry in entries:
             try:
                 rows.append(evaluate(entry, state, now, cached_get))
-            except URLError as error:
+            except (URLError, KeyError, ValueError, OSError) as error:
                 identity = entry.get("identity", {})
                 rows.append({"uuid": entry["uuid"], "log_index": entry["index"],
                              "san": identity.get("subjectAlternativeName"), "repository": identity.get("sourceRepositoryURI"),
                              "run_uri": identity.get("runInvocationURI"), "subject_digest": entry.get("digest"),
                              "run_identity_match": "UNKNOWN", "artifact_authorized": "UNKNOWN",
-                             "status": "UNKNOWN", "reason": f"lookup unavailable: {error}"})
+                             "status": "UNKNOWN", "reason": f"lookup unavailable ({type(error).__name__}): {error}"})
                 lookup_failed = True
     state["checkpoint"] = progress
-    retry = {row["uuid"] for row in rows if row["status"] in {"PENDING", "MONITOR-ERROR"}
-             or (row["status"] == "UNKNOWN" and "unavailable" in row["reason"]
-                 and now - state.get("first_seen", {}).get(row["uuid"], now) < WINDOW)}
+    retry = {row["uuid"] for row in rows
+             if (row["status"] in {"PENDING", "MONITOR-ERROR"}
+                 or (row["status"] == "UNKNOWN" and "unavailable" in row["reason"]))
+             and now - state.get("first_seen", {}).get(row["uuid"], now) < WINDOW}
     state["pending"] = [item for uuid, item in observations.items() if uuid in retry]
     state["first_seen"] = {key: value for key, value in state.get("first_seen", {}).items() if key in retry}
     state_path.write_text(json.dumps(state, indent=2) + "\n")

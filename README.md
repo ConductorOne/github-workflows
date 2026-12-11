@@ -74,7 +74,10 @@ Other HTTP lookup failures (including 429 and 5xx) are `UNKNOWN` and retried
 within six hours of first observation, then become `ANOMALY` with the original
 reason and exit 1. Network failures without an HTTP status produce an `UNKNOWN`
 row but fail the run immediately; malformed lookup data also produces an
-`UNKNOWN` row rather than dropping the report.
+`UNKNOWN` row naming the error type rather than dropping the report. These
+failures and proof-helper `MONITOR-ERROR` rows are retried only within six hours
+of first observation, then removed from pending state after the final failing
+report, so a persistent per-entry error cannot fail every later run.
 
 A hashedrekord OCI signature records the hash of simple-signing payload bytes,
 **not** the image digest. The current manifest has no `signed` flag: the ambiguity budget is the
@@ -89,8 +92,9 @@ and must be revisited if the signed-image set or manifest schema changes.
 After review/merge, dispatch the workflow once on `main` with `bootstrap: true`.
 The first checkpoint establishes a baseline, **not** historical coverage.
 Subsequent runs restore the newest non-expired `rekor-monitor-state` artifact
-from a main-branch run of this workflow (30-day retention), preserving the
-checkpoint, pending entries, digest budget and reports. Artifact-less cancelled
+from a main-branch `schedule` or `workflow_dispatch` run of this workflow in
+this repository, never a fork or pull-request run (30-day retention), preserving
+the checkpoint, pending entries, digest budget and reports. Artifact-less cancelled
 or early-failed runs cannot wedge restoration. Each candidate is downloaded to
 an isolated temporary directory and accepted only when `checkpoint.txt` and
 `reconciliation.json` are both non-empty; incomplete candidates fall through to

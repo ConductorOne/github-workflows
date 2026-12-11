@@ -44,8 +44,10 @@ def workflow_errors(workflow):
     restore = next(step for step in job["steps"] if step.get("id") == "restore")
     required_selection = ("actions/artifacts?name=rekor-monitor-state&per_page=100",
                           ".expired == false", '.workflow_run.head_branch == "main"',
+                          ".workflow_run.head_repository_id == .workflow_run.repository_id",
                           "sort_by(.created_at)", ".workflow_run.id", "--paginate", "--slurp",
-                          "actions/workflows/rekor-monitor.yaml", ".workflow_id")
+                          "actions/workflows/rekor-monitor.yaml", ".workflow_id",
+                          ".event", ".head_branch", ".head_repository.full_name")
     if "gh run list" in restore["run"] or any(part not in restore["run"] for part in required_selection):
         errors.append("state must come from the newest valid artifact of this main-branch workflow")
     state_check = next((step for step in job["steps"] if step.get("id") == "state"), None)
@@ -259,6 +261,36 @@ class MonitorTest(unittest.TestCase):
                 monitor.main()
             self.assertIn("fixture", observations.read_text())
 
+    def test_monitor_errors_retry_only_within_first_observation_window(self):
+        entry = dict(self.entry, error="certificate identity differs from observation")
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            observations = directory / "identities.jsonl"
+            observations.write_text(json.dumps({"UUID": "fixture", "Index": 42}) + "\n")
+            helper = directory / "helper"
+            helper.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps(entry)) + ")\n")
+            helper.chmod(0o755)
+            argv = ["monitor", "--state-dir", str(directory), "--identities", str(observations),
+                    "--entry-helper", str(helper)]
+            for index, age in enumerate((0, monitor.WINDOW - 1, monitor.WINDOW, monitor.WINDOW + 1)):
+                with self.subTest(age=age):
+                    (directory / "checkpoint.txt").write_text(f"origin\n{10 + index}\nroot\n")
+                    args = argv + ["--bootstrap"] if age == 0 else argv
+                    with patch.object(sys, "argv", args), patch.object(monitor.time, "time", return_value=NOW + age), redirect_stdout(io.StringIO()):
+                        code = monitor.main()
+                    state = json.loads((directory / "reconciliation.json").read_text())
+                    rows = json.loads((directory / "report.json").read_text())["entries"]
+                    self.assertEqual(code, 0 if age > monitor.WINDOW else 1)
+                    self.assertEqual([row["status"] for row in rows],
+                                     [] if age > monitor.WINDOW else ["MONITOR-ERROR"])
+                    if age < monitor.WINDOW:
+                        self.assertEqual(state["first_seen"], {"fixture": NOW})
+                        self.assertEqual(state["pending"], [{"UUID": "fixture", "Index": 42}])
+                    else:
+                        self.assertEqual(state["first_seen"], {})
+                        self.assertEqual(state["pending"], [])
+                    self.assertEqual(observations.read_text(), "")
+
     def adapter_lookup(self, get, age=0, entry=None):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -317,50 +349,69 @@ class MonitorTest(unittest.TestCase):
         code, row, _ = self.adapter_lookup(missing_run)
         self.assertEqual((code, row["status"]), (1, "ANOMALY"))
 
-    def test_malformed_lookup_response_fails_process_at_any_age(self):
-        """A malformed lookup response (KeyError/ValueError) must fail the process, not become UNKNOWN."""
-        for error_type in ("KeyError", "ValueError"):
+    def test_malformed_lookup_response_does_not_abort_remaining_entries(self):
+        healthy = copy.deepcopy(self.entry)
+        healthy["uuid"] = "healthy"
+        healthy["identity"]["runInvocationURI"] = self.entry["identity"]["runInvocationURI"].replace("/123/", "/124/")
+        for error_type in ("KeyError", "JSONDecodeError", "ValueError", "TimeoutError"):
             for age in (0, monitor.WINDOW + 1):
-                with self.subTest(error_type=error_type, age=age):
-                    with tempfile.TemporaryDirectory() as directory:
-                        directory = Path(directory)
-                        (directory / "checkpoint.txt").write_text("origin\n10\nroot\n")
-                        (directory / "reconciliation.json").write_text(json.dumps({"first_seen": {"fixture": NOW - age}}))
-                        observations = directory / "identities.jsonl"
-                        observations.write_text(json.dumps({"UUID": "fixture", "Index": 42}) + "\n")
-                        helper = directory / "helper"
-                        helper.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps(self.entry)) + ")\n")
-                        helper.chmod(0o755)
-                        # Run the monitor as a subprocess with a fetch that raises the malformed-response error.
-                        runner = directory / "run.py"
-                        runner.write_text(
-                            "import sys, json\n"
-                            "sys.path.insert(0, " + repr(str(ROOT / "scripts")) + ")\n"
-                            "import rekor_digest_check as monitor\n"
-                            "def broken(url):\n"
-                            "    raise " + error_type + "(" + repr("fixture malformed") + ")\n"
-                            "monitor.fetch = broken\n"
-                            "monitor.time.time = lambda: " + repr(NOW) + "\n"
-                            "sys.argv = ['monitor', '--state-dir', " + repr(str(directory)) + ", '--identities', " + repr(str(observations)) + ", '--entry-helper', " + repr(str(helper)) + "]\n"
-                            "monitor.main()\n"
-                        )
-                        result = subprocess.run(["python3", str(runner)], capture_output=True, text=True)
-                        self.assertNotEqual(result.returncode, 0, f"{error_type} at age={age} must fail the process")
-                        self.assertIn(error_type, result.stderr)
+                with self.subTest(error_type=error_type, age=age), tempfile.TemporaryDirectory() as directory:
+                    directory = Path(directory)
+                    (directory / "checkpoint.txt").write_text("origin\n10\nroot\n")
+                    (directory / "reconciliation.json").write_text(json.dumps({"first_seen": {"fixture": NOW - age}}))
+                    observations = directory / "identities.jsonl"
+                    observations.write_text("".join(json.dumps({"UUID": entry["uuid"], "Index": entry["index"]}) + "\n"
+                                                    for entry in (self.entry, healthy)))
+                    helper = directory / "helper"
+                    helper.write_text("#!/usr/bin/env python3\nprint(" + repr(
+                        "\n".join(json.dumps(entry) for entry in (self.entry, healthy))) + ")\n")
+                    helper.chmod(0o755)
+                    def malformed(url):
+                        if "/runs/123/" in url:
+                            if error_type == "JSONDecodeError":
+                                return b"{"
+                            if error_type == "TimeoutError":
+                                raise TimeoutError("fixture read timeout")
+                            run = copy.deepcopy(self.run)
+                            if error_type == "KeyError":
+                                del run["run_started_at"]
+                            else:
+                                run["run_started_at"] = "not a timestamp"
+                            return json.dumps(run).encode()
+                        return self.get(url)
+                    argv = ["monitor", "--state-dir", str(directory), "--identities", str(observations),
+                            "--entry-helper", str(helper)]
+                    with patch.object(sys, "argv", argv), patch.object(monitor, "fetch", malformed), patch.object(monitor.time, "time", return_value=NOW), redirect_stdout(io.StringIO()):
+                        self.assertEqual(monitor.main(), 1)
+                    rows = json.loads((directory / "report.json").read_text())["entries"]
+                    self.assertEqual([row["status"] for row in rows], ["UNKNOWN", "MATCHED"])
+                    self.assertIn(error_type, rows[0]["reason"])
+                    self.assertEqual(rows[1]["artifact_authorized"], "AUTHORIZED")
+                    state = json.loads((directory / "reconciliation.json").read_text())
+                    self.assertEqual(state["pending"], [] if age >= monitor.WINDOW else [{"UUID": "fixture", "Index": 42}])
+                    self.assertEqual(observations.read_text(), "")
 
-    def test_lookup_exceptions_still_emit_unknown_rows_and_network_fails(self):
-        for error in (URLError("fixture offline"), KeyError("fixture missing field"), ValueError("fixture malformed JSON")):
-            def broken(url):
-                raise error
-            if isinstance(error, URLError):
-                code, row, state = self.adapter_lookup(broken)
-                self.assertEqual(code, 1)
-                self.assertEqual(row["status"], "UNKNOWN")
-                self.assertIn(str(error), row["reason"])
-                self.assertEqual(state["pending"][0]["UUID"], "fixture")
-            else:
-                with self.assertRaises(type(error)):
-                    self.adapter_lookup(broken)
+    def test_lookup_exceptions_still_emit_unknown_rows_and_fail(self):
+        for boundary in ("run", "release"):
+            for error in (URLError("fixture offline"), KeyError("fixture missing field"),
+                          ValueError("fixture malformed JSON"), OSError("fixture read error"),
+                          TimeoutError("fixture read timeout")):
+                for age in (0, monitor.WINDOW - 1, monitor.WINDOW, monitor.WINDOW + 1):
+                    with self.subTest(boundary=boundary, error=type(error).__name__, age=age):
+                        def broken(url):
+                            if (boundary == "run") == url.startswith(monitor.GITHUB):
+                                raise error
+                            return self.get(url)
+                        code, row, state = self.adapter_lookup(broken, age)
+                        self.assertEqual(code, 1)
+                        self.assertEqual(row["status"], "UNKNOWN")
+                        self.assertIn(type(error).__name__, row["reason"])
+                        self.assertIn(str(error), row["reason"])
+                        self.assertEqual(bool(state["pending"]), age < monitor.WINDOW)
+                        if age < monitor.WINDOW:
+                            self.assertEqual(state["first_seen"], {"fixture": NOW - age})
+                        else:
+                            self.assertEqual(state["first_seen"], {})
 
     def test_fulcio_preflight_runs_with_zero_observations_and_propagates_failure(self):
         workflow = json.loads(subprocess.check_output(["yq", ".", str(ROOT / ".github/workflows/rekor-monitor.yaml")], text=True))
@@ -444,15 +495,20 @@ class MonitorTest(unittest.TestCase):
         index = next(index for index, step in enumerate(workflow["jobs"]["monitor"]["steps"])
                      if step.get("id") == "restore")
         restore = workflow["jobs"]["monitor"]["steps"][index]["run"]
-        def artifact(run, hour, branch="main", expired=False):
+        def artifact(run, hour, branch="main", expired=False, head_repository_id=1):
             return {"name": "rekor-monitor-state", "expired": expired,
                     "created_at": f"2026-10-22T{hour}:00:00Z",
-                    "workflow_run": {"id": run, "head_branch": branch}}
+                    "workflow_run": {"id": run, "head_branch": branch,
+                                     "repository_id": 1, "head_repository_id": head_repository_id}}
+        def run_data(**overrides):
+            return {"workflow_id": 100, "event": "schedule", "head_branch": "main",
+                    "head_repository": {"full_name": "ConductorOne/github-workflows"},
+                    "has_artifact": True, **overrides}
         fixture = {"pages": [{"artifacts": [artifact(101, "10"), artifact(102, "12", expired=True),
                                              artifact(103, "13", branch="feature"), artifact(104, "14")]},
                              {"artifacts": [artifact(105, "11")]}],
-                   "runs": {str(run): {"workflow_id": 999 if run == 104 else 100,
-                                       "has_artifact": run not in (102, 900, 901)}
+                   "runs": {str(run): run_data(workflow_id=999 if run == 104 else 100,
+                                               has_artifact=run not in (102, 900, 901))
                             for run in (101, 102, 103, 104, 105, 900, 901)},
                    "latest_completed": 900}
         with tempfile.TemporaryDirectory() as directory:
@@ -517,10 +573,46 @@ else:
                 result, downloads = execute(restore, fixture, f"latest-{latest}")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(downloads, ["105"])
+            # A fork PR from a branch named main shares the workflow ID, but must
+            # never supply state. Exercise the real jq filter and candidate shell.
+            fork = copy.deepcopy(fixture)
+            fork["pages"][0]["artifacts"].append(artifact(106, "15", head_repository_id=2))
+            fork["runs"]["106"] = run_data(event="pull_request", head_repository={"full_name": "attacker/github-workflows"})
+            result, downloads = execute(restore, fork, "fork-main-pr")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(downloads, ["105"])
+            # Each independent guard must reject an otherwise acceptable candidate.
+            event_guard = '{ [ "$candidate_event" = schedule ] || [ "$candidate_event" = workflow_dispatch ]; }'
+            for label, artifact_overrides, run_overrides, guard in (
+                ("fork-artifact", {"head_repository_id": 2}, {},
+                 ".workflow_run.head_repository_id == .workflow_run.repository_id"),
+                ("fork-run", {}, {"head_repository": {"full_name": "attacker/github-workflows"}},
+                 '[ "$candidate_repository" = "$GITHUB_REPOSITORY" ]'),
+                ("pull-request", {}, {"event": "pull_request"}, event_guard),
+                ("pull-request-target", {}, {"event": "pull_request_target"}, event_guard),
+                ("feature-run", {}, {"head_branch": "feature"}, '[ "$candidate_branch" = main ]'),
+            ):
+                with self.subTest(label=label):
+                    untrusted = copy.deepcopy(fixture)
+                    untrusted["pages"][0]["artifacts"].append(artifact(106, "15", **artifact_overrides))
+                    untrusted["runs"]["106"] = run_data(**run_overrides)
+                    result, downloads = execute(restore, untrusted, label)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(downloads, ["105"])
+                    self.assertIn(guard, restore)
+                    result, downloads = execute(restore.replace(guard, "true"), untrusted, label + "-unguarded")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(downloads, ["106"], "negative control must expose untrusted state")
+            dispatch = copy.deepcopy(fixture)
+            dispatch["pages"][0]["artifacts"].append(artifact(106, "15"))
+            dispatch["runs"]["106"] = run_data(event="workflow_dispatch")
+            result, downloads = execute(restore, dispatch, "trusted-dispatch")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(downloads, ["106"])
             for missing in ("missing_checkpoint", "missing_reconciliation"):
                 incomplete = copy.deepcopy(fixture)
                 incomplete["pages"][0]["artifacts"].append(artifact(106, "15"))
-                incomplete["runs"]["106"] = {"workflow_id": 100, "has_artifact": True, missing: True}
+                incomplete["runs"]["106"] = run_data(**{missing: True})
                 result, downloads = execute(restore, incomplete, missing)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(downloads, ["106", "105"])
@@ -529,7 +621,7 @@ else:
                 self.assertEqual(list((directory / missing).glob(".rekor-state.*")), [])
             failed_download = copy.deepcopy(fixture)
             failed_download["pages"][0]["artifacts"].append(artifact(106, "15"))
-            failed_download["runs"]["106"] = {"workflow_id": 100, "has_artifact": True, "download_error": True}
+            failed_download["runs"]["106"] = run_data(download_error=True)
             for bootstrap in (False, True):
                 label = f"download-error-{bootstrap}"
                 result, downloads = execute(restore, failed_download, label, bootstrap)
@@ -557,7 +649,8 @@ gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name rekor-monitor-state
                 result, downloads = execute(restore, empty, f"empty-{bootstrap}", bootstrap)
                 self.assertEqual(result.returncode, 0 if bootstrap else 1)
                 self.assertEqual(downloads, [])
-            for predicate in (".expired == false", '.workflow_run.head_branch == "main"'):
+            for predicate in (".expired == false", '.workflow_run.head_branch == "main"',
+                              ".workflow_run.head_repository_id == .workflow_run.repository_id"):
                 changed = copy.deepcopy(workflow)
                 changed["jobs"]["monitor"]["steps"][index]["run"] = restore.replace(predicate, "true")
                 self.assertTrue(workflow_errors(changed))
