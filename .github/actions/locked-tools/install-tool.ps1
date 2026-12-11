@@ -40,10 +40,22 @@ $workdir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid()
 New-Item -ItemType Directory -Path $workdir | Out-Null
 try {
     $archive = Join-Path $workdir 'artifact.zip'
-    Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 5 -RetryIntervalSec 2
+    $delays = @(10, 30, 60, 120)
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        # curl.exe provides separate connect and total transfer limits on Windows.
+        [System.IO.File]::WriteAllBytes($archive, [byte[]]@())
+        & curl.exe -sSfL --connect-timeout 10 --max-time 90 -o $archive $url
+        $status = $LASTEXITCODE
+        if ($status -eq 0) { break }
+        if ($attempt -eq 5) {
+            Write-Host '::error title=locked-tools::the download source is failing; re-run failed jobs after a few minutes; do not re-run all jobs'
+            exit $status
+        }
+        Start-Sleep -Seconds $delays[$attempt - 1]
+    }
     $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
     if ($actual -cne $expected) {
-        Write-Host "::error title=locked-tools::$Tool sha256 mismatch"
+        Write-Host "::error title=locked-tools::$Tool sha256 mismatch; this may indicate tampering; do not re-run; report it"
         throw "Expected $expected, got $actual"
     }
     # Do not extract anything until the committed hash has matched.

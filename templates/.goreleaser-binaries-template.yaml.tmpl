@@ -24,7 +24,7 @@ builds:
       - amd64
     hooks:
       post:
-        - gon ../_workflows/_generated/.gon-amd64.json
+        - bash ../_workflows/scripts/run-once.sh gon ../_workflows/_generated/.gon-amd64.json
   - binary: "${REPO_NAME}"
     env:
       - CGO_ENABLED=0
@@ -36,7 +36,7 @@ builds:
       - arm64
     hooks:
       post:
-        - gon ../_workflows/_generated/.gon-arm64.json
+        - bash ../_workflows/scripts/run-once.sh gon ../_workflows/_generated/.gon-arm64.json
 archives:
   - id: linux-archive
     builds:
@@ -72,15 +72,19 @@ sboms:
 signs:
   - id: cosign-archives
     output: true
-    cmd: cosign
+    cmd: bash
     artifacts: archive
     ids:
       - linux-archive
       - darwin-archive
     signature: "{{ .Env.artifact }}.sigstore.json"
     args:
+      - "../_workflows/scripts/run-once.sh"
+      - "cosign"
       - "sign-blob"
       - "--yes"
+      - "--fulcio-auth-flow=token"
+      - "--oidc-provider=github-actions"
       - "--bundle={{ .Env.signature }}"
       - "--new-bundle-format"
       - "{{ .Env.artifact }}"

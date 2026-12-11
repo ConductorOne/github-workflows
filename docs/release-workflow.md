@@ -277,6 +277,24 @@ The preflight `_workflows` checkout and local guard always run. Its
 `go_source_hygiene || go_vulnerability_scan` condition applies to locked-tools,
 caller checkout, source verification, and the module gate, so disabling both
 optional checks does not download a Go toolchain.
+
+Artifact downloads make at most five attempts against the same locked URL, each
+with a 10-second connect limit and a 90-second total transfer limit. Between
+attempts they wait 10, 30, 60 and 120 seconds: the worst case is **670 seconds per
+failing tool** (five 90-second transfers plus 220 seconds of waits), before
+verification/extraction. Each install step is capped by `timeout-minutes: 15`.
+Every completed download is checked against the locked hash before extraction;
+a checksum mismatch is never retried and must be reported, not re-run.
+
+Signing adds no retries or waits. GoReleaser's cosign and gon hooks run once.
+All signing/attestation commands select token-only Fulcio authentication and the
+GitHub Actions OIDC provider, removing interactive/device-flow fallback without
+changing cosign's own token-transport retries. The existing cosign retry wrapper
+retains its other retries (including the risk of repeating a published
+attestation after a lost response), but stops at the first recognized identity
+token failure. Failure annotations name the next action; re-run only failed
+jobs where advised, not every job.
+
 Tool-using jobs set `GOTOOLCHAIN=local` at job scope. Caller builds do not override
 `GOFLAGS`, `GOPROXY`, or `GOSUMDB` at workflow/job scope, preserving Go's default
 vendor/readonly mode selection and caller proxy configuration. The trusted gon

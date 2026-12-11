@@ -109,3 +109,6 @@ jobs:
       - name: Test verified Windows Node installer
         shell: pwsh
         run: python scripts/test-tool-integrity.py IntegrityTests.test_windows_node_installer_fixture
+      - name: Test rendered release hooks on Windows
+        shell: pwsh
+        run: python scripts/test-release-reliability.py ReliabilityTests.test_rendered_hooks_from_caller

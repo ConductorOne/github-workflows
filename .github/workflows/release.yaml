@@ -301,6 +301,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
         uses: ./_workflows/.github/actions/locked-tools
         with:
@@ -433,6 +434,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
           tools: go,gon,syft,goreleaser
@@ -585,6 +587,7 @@ jobs:
             echo "Generating provenance for: $BASENAME"
             ./scripts/cosign-retry.sh attest-blob \
               --yes \
+              --fulcio-auth-flow=token --oidc-provider=github-actions \
               --predicate "${GENERATED_DIR}/predicate.json" \
               --type slsaprovenance1 \
               --bundle "${CALLER_DIST}/${BASENAME}.provenance.sigstore.json" \
@@ -634,6 +637,7 @@ jobs:
             echo "Signing SBOM for: $(basename "$ARCHIVE")"
             ./scripts/cosign-retry.sh attest-blob \
               --yes \
+              --fulcio-auth-flow=token --oidc-provider=github-actions \
               --predicate "$sbom" \
               --type https://spdx.dev/Document \
               --bundle "${ARCHIVE}.sbom.sigstore.json" \
@@ -753,6 +757,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
           tools: go,syft,goreleaser-pro
@@ -903,6 +908,7 @@ jobs:
             echo "Generating provenance for: $BASENAME"
             bash ./scripts/cosign-retry.sh attest-blob \
               --yes \
+              --fulcio-auth-flow=token --oidc-provider=github-actions \
               --predicate "_generated/predicate.json" \
               --type slsaprovenance1 \
               --bundle "${CALLER_DIST}/${BASENAME}.provenance.sigstore.json" \
@@ -943,6 +949,7 @@ jobs:
             echo "Signing SBOM for: $(basename "$artifact")"
             bash ./scripts/cosign-retry.sh attest-blob \
               --yes \
+              --fulcio-auth-flow=token --oidc-provider=github-actions \
               --predicate "$SBOM" \
               --type https://spdx.dev/Document \
               --bundle "${artifact}.sbom.sigstore.json" \
@@ -1036,6 +1043,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
           tools: go,goreleaser
@@ -1296,6 +1304,7 @@ jobs:
             echo "Attesting image: $URI"
             ./scripts/cosign-retry.sh attest \
               --yes \
+              --fulcio-auth-flow=token --oidc-provider=github-actions \
               --type https://slsa.dev/provenance/v1 \
               --predicate "${GENERATED_DIR}/predicate.json" \
               "$URI"
@@ -1332,6 +1341,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
           tools: go
@@ -1415,6 +1425,7 @@ jobs:
           # Sign the checksums file
           echo "Signing checksums file..."
           ../scripts/cosign-retry.sh sign-blob --yes "./${CHECKSUMS_FILE}" \
+            --fulcio-auth-flow=token --oidc-provider=github-actions \
             --bundle "./${CHECKSUMS_FILE}.sigstore.json" \
             --new-bundle-format
 
@@ -1443,6 +1454,7 @@ jobs:
           # Generate provenance for checksums
           ../scripts/cosign-retry.sh attest-blob \
             --yes \
+            --fulcio-auth-flow=token --oidc-provider=github-actions \
             --predicate "$PREDICATE_FILE" \
             --type slsaprovenance1 \
             --bundle "./${CHECKSUMS_FILE}.provenance.sigstore.json" \
@@ -1478,6 +1490,7 @@ jobs:
         run: |
           set -euo pipefail
           ../scripts/cosign-retry.sh sign-blob --yes "manifest.json" \
+            --fulcio-auth-flow=token --oidc-provider=github-actions \
             --output-signature "manifest.json.sig" \
             --output-certificate "manifest.json.cert" \
             --bundle "manifest.json.sigstore.json"
@@ -1593,6 +1606,7 @@ jobs:
 
       - name: Install locked release tools
         id: tools
+        timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
           tools: go
@@ -1637,9 +1651,14 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
-            const token = await core.getIDToken('connector-registry')
-            core.setSecret(token)
-            core.setOutput('token', token)
+            try {
+              const token = await core.getIDToken('connector-registry')
+              core.setSecret(token)
+              core.setOutput('token', token)
+            } catch (error) {
+              core.error('the identity-token service returned an invalid response; re-run failed jobs after a few minutes; do not re-run all jobs')
+              throw error
+            }
 
       - name: Fetch release metadata
         id: release-meta

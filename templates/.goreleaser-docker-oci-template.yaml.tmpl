@@ -42,12 +42,16 @@ docker_digest:
 docker_signs:
   - id: cosign-images
     output: true
-    cmd: cosign
+    cmd: bash
     env:
       - COSIGN_EXPERIMENTAL=1
     args:
+      - "../_workflows/scripts/run-once.sh"
+      - "cosign"
       - "sign"
       - "--yes"
+      - "--fulcio-auth-flow=token"
+      - "--oidc-provider=github-actions"
       - "{{ .Env.artifact }}@{{ .Env.digest }}"
 checksum:
   disable: true

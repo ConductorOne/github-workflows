@@ -62,14 +62,28 @@ fi
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 archive="$workdir/${url##*/}"
-curl -sSfL --retry 5 --retry-delay 2 --retry-all-errors -o "$archive" "$url"
+delays=(10 30 60 120)
+for attempt in 1 2 3 4 5; do
+  # Discard a failed transfer's partial bytes before every attempt.
+  : > "$archive"
+  status=0
+  curl -sSfL --connect-timeout 10 --max-time 90 -o "$archive" "$url" || status=$?
+  if [ "$status" -eq 0 ]; then
+    break
+  fi
+  if [ "$attempt" -eq 5 ]; then
+    echo "::error title=locked-tools::the download source is failing; re-run failed jobs after a few minutes; do not re-run all jobs" >&2
+    exit "$status"
+  fi
+  sleep "${delays[$((attempt - 1))]}"
+done
 if [ "$os" = darwin ]; then
   if ! printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c -; then
-    echo "::error title=locked-tools::$tool sha256 mismatch" >&2
+    echo "::error title=locked-tools::$tool sha256 mismatch; this may indicate tampering; do not re-run; report it" >&2
     exit 1
   fi
 elif ! printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -; then
-  echo "::error title=locked-tools::$tool sha256 mismatch" >&2
+  echo "::error title=locked-tools::$tool sha256 mismatch; this may indicate tampering; do not re-run; report it" >&2
   exit 1
 fi
 # No extraction, installation, or invocation is allowed before verification.
