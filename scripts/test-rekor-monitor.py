@@ -189,7 +189,7 @@ class MonitorTest(unittest.TestCase):
                         entry["integrated_time"] = NOW - 86400
                     else:
                         other_workflow = "github-axiomatic-workflows" if workflow == "github-workflows" else "github-workflows"
-                        entry["identity"]["subjectAlternativeName"] = san.replace(workflow + "/", other_workflow + "/")
+                        entry, run = self.caller_fixture(repository, san.replace(workflow + "/", other_workflow + "/"))
                     def get(url):
                         return json.dumps(run).encode() if url.startswith(monitor.GITHUB) else self.get(url)
                     row = monitor.evaluate(entry, {}, NOW, get)
@@ -209,21 +209,67 @@ class MonitorTest(unittest.TestCase):
         entry, run = self.caller_fixture("ConductorOne/baton-github-test", SAN)
         self.assertEqual(monitor.run_identity(entry, lambda url: json.dumps(run).encode())[0], "MATCH")
 
+    def test_lane_nonproduction_tags_and_pull_refs_remain_anomalies(self):
+        for repository, workflow in (
+            ("ConductorOne/baton-github-test", "github-workflows"),
+            ("ConductorOne/baton-axiomatic-test", "github-axiomatic-workflows"),
+        ):
+            for ref in ("refs/tags/v3", "refs/pull/1/merge"):
+                with self.subTest(repository=repository, ref=ref):
+                    entry, _ = self.caller_fixture(repository, f"https://github.com/ConductorOne/{workflow}/.github/workflows/release.yaml@{ref}")
+                    code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
+                    self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+                    self.assertEqual(state["pending"], [])
+
+    def test_production_identity_with_unidentifiable_caller_fails_closed(self):
+        for pinned in monitor.PINNED:
+            for uri in (None, "", "https://github.com/ConductorOne/example/",
+                        "https://not-github.example/ConductorOne/example",
+                        "ConductorOne/example", "https://github.com/ConductorOne",
+                        "https://github.com/ConductorOne/example?ref=main", ["invalid"]):
+                with self.subTest(pinned=pinned, uri=uri):
+                    entry = copy.deepcopy(self.entry)
+                    entry["identity"]["subjectAlternativeName"] = pinned
+                    if uri is None:
+                        del entry["identity"]["sourceRepositoryURI"]
+                    else:
+                        entry["identity"]["sourceRepositoryURI"] = uri
+                    code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
+                    self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+                    self.assertIn("unidentifiable caller repository", row["reason"])
+                    self.assertEqual(state["pending"], [])
+
+    def test_unverified_lane_candidates_can_still_query_catalogs(self):
+        for failure in (403, 500, 404, "wrong-run-uri"):
+            with self.subTest(failure=failure):
+                entry, _ = self.caller_fixture("ConductorOne/baton-github-test", SAN.replace("refs/tags/v4", "refs/heads/test-release"))
+                entry["identity"]["sourceRepositoryVisibilityAtSigning"] = "private"
+                if failure == "wrong-run-uri":
+                    entry["identity"]["runInvocationURI"] = "https://github.com/attacker/spoof/actions/runs/123"
+                lookups = []
+                def get(url):
+                    lookups.append(url)
+                    if url.startswith(monitor.GITHUB):
+                        raise HTTPError(url, failure, "fixture unavailable", {}, None)
+                    return self.get(url)
+                code, row, _ = self.adapter_lookup(get, entry=entry)
+                self.assertEqual((code, row["status"]), (0, "UNKNOWN"))
+                self.assertEqual(row["run_identity_match"], "UNKNOWN")
+                self.assertIn(monitor.DIST + "/index.json", lookups)
+
     def test_outside_org_callers_are_named_anomalies_even_without_catalogs(self):
         for pinned in monitor.PINNED:
             for ref in (pinned.rsplit("@", 1)[1], "refs/heads/test-release", "d" * 40):
-                for kind in ("hashedrekord", "dsse"):
-                    with self.subTest(pinned=pinned, ref=ref, kind=kind):
-                        san = pinned.rsplit("@", 1)[0] + "@" + ref
-                        entry, _ = self.caller_fixture("attacker/public-caller", san)
-                        entry["kind"] = kind
-                        code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
-                        self.assertEqual((code, row["status"]), (1, "ANOMALY"))
-                        self.assertEqual(row["outside_org_caller"], "attacker/public-caller")
-                        self.assertEqual(row["repository"], "https://github.com/attacker/public-caller")
-                        self.assertIn("attacker/public-caller", row["reason"])
-                        self.assertEqual(row["anomaly_class"], "OUTSIDE-ORG" if san in monitor.PINNED else "UNEXPECTED-WORKFLOW-REF")
-                        self.assertEqual(state["pending"], [])
+                with self.subTest(pinned=pinned, ref=ref):
+                    san = pinned.rsplit("@", 1)[0] + "@" + ref
+                    entry, _ = self.caller_fixture("attacker/public-caller", san)
+                    code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
+                    self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+                    self.assertEqual(row["outside_org_caller"], "attacker/public-caller")
+                    self.assertEqual(row["repository"], "https://github.com/attacker/public-caller")
+                    self.assertIn("attacker/public-caller", row["reason"])
+                    self.assertEqual(row["anomaly_class"], "OUTSIDE-ORG" if san in monitor.PINNED else "UNEXPECTED-WORKFLOW-REF")
+                    self.assertEqual(state["pending"], [])
         entry, _ = self.caller_fixture("ConductorOne-impersonator/example", SAN)
         self.assertEqual(self.evaluate(entry)["anomaly_class"], "OUTSIDE-ORG")
         entry["identity"]["issuer"] = "https://untrusted.example"
@@ -242,6 +288,7 @@ class MonitorTest(unittest.TestCase):
                 )):
                     entry, _ = self.caller_fixture(repository, SAN.rsplit("@", 1)[0] + "@" + ref)
                     entry["uuid"] = str(index)
+                    entry["index"] = index + 100
                     entries.append(entry)
                 lane, _ = self.caller_fixture("ConductorOne/baton-github-test", SAN.replace("refs/tags/v4", "refs/heads/test-release"))
                 lane["uuid"] = "lane"
@@ -266,6 +313,8 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual({row["outside_org_caller"].lower(): row["entry_count"] for row in findings},
                                  {"attacker/one": 3, "attacker/two": 1})
                 self.assertEqual(findings[0]["anomaly_class"], "OUTSIDE-ORG" if "refs/tags/v4" in refs else "UNEXPECTED-WORKFLOW-REF")
+                self.assertEqual((findings[0]["uuid"], findings[0]["log_index"], findings[0]["san"]),
+                                 ("0", 100, entries[0]["identity"]["subjectAlternativeName"]))
                 self.assertEqual(rows[-1]["status"], "UNKNOWN")
                 self.assertEqual(json.loads((directory / "reconciliation.json").read_text())["pending"], [])
                 self.assertEqual(observations.read_text(), "")
@@ -338,14 +387,17 @@ class MonitorTest(unittest.TestCase):
 
     def test_no_invented_joins_or_payload_digest_aliases(self):
         for kind in ("dsse", "intoto"):
-            row = self.evaluate(dict(self.entry, kind=kind))
-            self.assertEqual((row["status"], row["artifact_authorized"]), ("UNKNOWN", "UNKNOWN"))
-            entry = copy.deepcopy(self.entry)
-            entry["kind"] = kind
-            del entry["digest"]
-            del entry["identity"]["runInvocationURI"]
-            code, row, _ = self.adapter_lookup(lambda url: self.fail("opaque payload must not query release data"), entry=entry)
-            self.assertEqual((code, row["status"], row["artifact_authorized"]), (0, "UNKNOWN", "UNKNOWN"))
+            # Exact helper output: attestations have no identity or digest.
+            entry = {"uuid": "fixture", "index": 42, "integrated_time": NOW, "kind": kind}
+            with patch.object(monitor, "run_identity", side_effect=AssertionError("opaque payload must not join identity")):
+                code, row, state = self.adapter_lookup(lambda url: self.fail("opaque payload must not query release data"), entry=entry)
+            self.assertEqual((code, row["status"], row["artifact_authorized"], row["run_identity_match"]),
+                             (0, "UNKNOWN", "UNKNOWN", "UNKNOWN"))
+            self.assertEqual(row["reason"], "opaque or unsupported signed payload; never compare payloadHash to artifact digest")
+            self.assertIsNone(row["repository"])
+            self.assertIsNone(row["san"])
+            self.assertEqual(state["pending"], [])
+            self.assertEqual(state["first_seen"], {})
         self.catalog["catalogs"] = {}
         self.assertEqual(self.evaluate()["status"], "UNKNOWN")
         self.setUp()
@@ -361,6 +413,41 @@ class MonitorTest(unittest.TestCase):
         row = self.evaluate(dict(self.entry, error="UNAUTHENTICATED-SAN"))
         self.assertEqual((row["status"], row["run_identity_match"]), ("INFORMATIONAL", "UNKNOWN"))
         self.assertEqual(self.evaluate(dict(self.entry, error="invalid inclusion proof"))["status"], "MONITOR-ERROR")
+
+    def test_identityless_hashedrekord_is_an_anomaly_not_an_opaque_exemption(self):
+        entry = {"uuid": "fixture", "index": 42, "integrated_time": NOW,
+                 "kind": "hashedrekord", "digest": DIGEST}
+        code, row, state = self.adapter_lookup(lambda url: self.fail("identity-less entry must not query APIs"), entry=entry)
+        self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+        self.assertEqual(row["reason"], "hashedrekord entry missing authenticated identity")
+        self.assertEqual(state["pending"], [])
+
+    def test_opaque_attestation_volume_is_reported_per_run(self):
+        entries = [{"uuid": str(index), "index": index, "integrated_time": NOW, "kind": kind}
+                   for index, kind in enumerate(("dsse", "intoto", "dsse", "hashedrekord"))]
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "checkpoint.txt").write_text("origin\n10\nroot\n")
+            observations = directory / "identities.jsonl"
+            observations.write_text("".join(json.dumps({"UUID": entry["uuid"], "Index": entry["index"]}) + "\n"
+                                            for entry in entries))
+            helper = directory / "helper"
+            helper.write_text("#!/usr/bin/env python3\nprint(" + repr("\n".join(json.dumps(entry) for entry in entries)) + ")\n")
+            helper.chmod(0o755)
+            argv = ["monitor", "--state-dir", str(directory), "--identities", str(observations),
+                    "--entry-helper", str(helper)]
+            for bootstrap, expected_code, expected_count in ((True, 1, 3), (False, 0, 0)):
+                output = io.StringIO()
+                args = argv + ["--bootstrap"] if bootstrap else argv
+                with patch.object(sys, "argv", args), patch.object(monitor, "fetch", side_effect=AssertionError("unexpected lookup")), patch.object(monitor.time, "time", return_value=NOW), redirect_stdout(output):
+                    self.assertEqual(monitor.main(), expected_code)
+                report = json.loads((directory / "report.json").read_text())
+                self.assertEqual(report["opaque_attestation_count"], expected_count)
+                self.assertEqual(json.loads(output.getvalue())["opaque_attestation_count"], expected_count)
+                self.assertEqual([row["status"] for row in report["entries"]],
+                                 ["UNKNOWN", "UNKNOWN", "UNKNOWN", "ANOMALY"] if bootstrap else [])
+                self.assertEqual(json.loads((directory / "reconciliation.json").read_text())["pending"], [])
+                self.assertEqual(observations.read_text(), "")
 
     def test_manifest_bytes_and_archive_hashes_are_authorized_not_image_digests(self):
         release, status, _ = monitor.release_data(self.entry["identity"], self.get)

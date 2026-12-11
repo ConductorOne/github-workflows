@@ -595,13 +595,17 @@ calling a live connector.
 
 Use test connectors for validation:
 
-- `ConductorOne/baton-runner` - Custom WXS template testing (via `msi_wxs_path` at `ci/app.wxs`)
-- `ConductorOne/baton-github-test` - Default WXS template testing
+- `ConductorOne/baton-github-test` - `github-workflows` branch/SHA test lane; default WXS template testing
+- `ConductorOne/baton-axiomatic-test` - `github-axiomatic-workflows` branch/SHA test lane
+
+`ConductorOne/baton-runner` supports custom WXS template testing (via
+`msi_wxs_path` at `ci/app.wxs`), but is not a branch/SHA lane: its production
+caller must use `@v4`. Pointing it at `@your-branch` is a monitor anomaly.
 
 ### Testing Process
 
 1. Make workflow changes on a branch
-2. Point test repo at your branch:
+2. Point `ConductorOne/baton-github-test` at your branch (use the corresponding `github-axiomatic-workflows` workflow for `ConductorOne/baton-axiomatic-test`):
    ```yaml
    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@your-branch
    ```
@@ -672,6 +676,10 @@ check.
 
 ### Manual Verification
 
+This example verifies a production-tag (`@v4`) release from the test repository.
+For an intentional branch/SHA lane run, use that run's exact signed workflow
+identity instead; do not replace it with a wildcard or treat it as production.
+
 ```bash
 # Download and verify binary provenance
 curl -LO "https://dist.conductorone.com/releases/ConductorOne/baton-github-test/v0.1.102/baton-github-test-v0.1.102-darwin-arm64.zip"
@@ -681,7 +689,7 @@ cosign verify-blob-attestation \
   --bundle baton-github-test-v0.1.102-darwin-arm64.zip.provenance.sigstore.json \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
+  --certificate-identity 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4' \
   baton-github-test-v0.1.102-darwin-arm64.zip
 ```
 

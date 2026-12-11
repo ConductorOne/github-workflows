@@ -65,20 +65,31 @@ are not accepted as production. The only non-production exceptions are
 under `.github/workflows/`. At branch or SHA refs, these become `LANE` only after
 the same repository/commit, concluded-run, signed-ref and signature-time joins
 used for production. Authenticated `LANE` rows do not query release catalogs,
-consume ambiguity budgets or trigger alerts; an unverified lane claim is not
-exempt. Other callers at non-production refs remain anomalies.
+consume ambiguity budgets or trigger alerts. Unverified lane candidates still
+follow ordinary reconciliation, including catalog lookups when their run verdict
+is `UNKNOWN`; only an authenticated `LANE` is exempt. Other callers at
+non-production refs remain anomalies, as do production identities without an
+identifiable GitHub caller repository.
 
 Authenticated callers outside the ConductorOne organisation under watched
 production identities are `ANOMALY` rows with `anomaly_class: OUTSIDE-ORG`, even
 if no public catalog exists. Outside callers at other watched workflow refs
 are generic `UNEXPECTED-WORKFLOW-REF` anomalies. The report names the caller and
 deduplicates both forms to one finding per caller repository per monitor run,
-with an `entry_count` (preferring the production-identity class for mixed refs).
+with an `entry_count` (preferring the production-identity class for mixed refs,
+while preserving the first entry's identity and log index).
 No release-workflow organisation guard is installed by this monitor.
 
 `UNKNOWN` is not success or an anomaly: hidden catalogs (including HTTP 403),
 unknown storage aliases, missing certificate extensions, DSSE/intoto payloads
 and non-joinable signatures are never given invented joins.
+The lane class and the outside-organisation class apply to file-signature entries only; attestation entries are not attributed.
+The helper does not authenticate certificate identity for DSSE/intoto entries:
+it emits only UUID, log index, integration time and kind. These entries remain
+generic opaque `UNKNOWN` rows without caller attribution or deduplication.
+Each report includes `opaque_attestation_count`, the number of identity-less
+DSSE/intoto entries observed in that run, so their volume remains visible.
+An identity-less hashedrekord entry is instead an `ANOMALY`.
 
 Run and artifact checks are independent: an `UNKNOWN` run verdict still checks
 joinable release digests and applies the image ambiguity budget. A recorded digest

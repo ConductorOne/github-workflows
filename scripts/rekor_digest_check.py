@@ -68,6 +68,8 @@ def run_identity(entry, get=fetch):
     identity = entry.get("identity", {})
     san = identity.get("subjectAlternativeName", "")
     repository_uri = identity.get("sourceRepositoryURI", "")
+    if san in PINNED and (not isinstance(repository_uri, str) or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository_uri)):
+        return "ANOMALY", "unidentifiable caller repository under a production identity"
     repository = repository_uri.removeprefix("https://github.com/")
     workflow, _, ref = san.rpartition("@")
     # Only the two lanes may use their own workflow at a branch or commit.
@@ -164,6 +166,14 @@ def evaluate(entry, state, now, get=fetch):
         if row["status"] == "MONITOR-ERROR":
             state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
         return row
+    # The helper deliberately emits no certificate identity for attestations.
+    # Do not invent caller or issuer verdicts for these opaque payloads.
+    if entry.get("kind") in {"dsse", "intoto"} and not identity:
+        row.update(status="UNKNOWN", reason="opaque or unsupported signed payload; never compare payloadHash to artifact digest")
+        return row
+    if entry.get("kind") == "hashedrekord" and not identity:
+        row.update(status="ANOMALY", reason="hashedrekord entry missing authenticated identity")
+        return row
     first = state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
     expired = now - first >= WINDOW
     run_status, reason = run_identity(entry, get)
@@ -244,6 +254,7 @@ def main():
         observations[item["UUID"]] = item
     rows = []
     lookup_failed = False
+    opaque_attestation_count = 0
     if observations:
         checked = subprocess.run([args.entry_helper, "-checkpoint", str(directory / "checkpoint.txt")],
                                  input="".join(json.dumps(item) + "\n" for item in observations.values()),
@@ -257,6 +268,8 @@ def main():
                 cache[url] = fetch(url)
             return cache[url]
         for entry in entries:
+            if entry.get("kind") in {"dsse", "intoto"} and not entry.get("identity"):
+                opaque_attestation_count += 1
             try:
                 rows.append(evaluate(entry, state, now, cached_get))
             except (URLError, KeyError, ValueError, OSError, TypeError, AttributeError, HTTPException) as error:
@@ -288,7 +301,8 @@ def main():
             count = finding["entry_count"] + 1
             # Prefer the distinct production-identity class in mixed-ref groups.
             if row["anomaly_class"] == "OUTSIDE-ORG":
-                finding.update(row)
+                finding.update(anomaly_class="OUTSIDE-ORG",
+                               reason=f"outside-organisation caller: {finding['outside_org_caller']}; includes a watched production identity")
             finding["entry_count"] = count
     rows = deduplicated
     state["checkpoint"] = progress
@@ -299,7 +313,8 @@ def main():
     state["pending"] = [item for uuid, item in observations.items() if uuid in retry]
     state["first_seen"] = {key: value for key, value in state.get("first_seen", {}).items() if key in retry}
     state_path.write_text(json.dumps(state, indent=2) + "\n")
-    report = {"alert_channel_placeholder": "#ops-testing-new-alerts", "checkpoint_stale": stale, "entries": rows}
+    report = {"alert_channel_placeholder": "#ops-testing-new-alerts", "checkpoint_stale": stale,
+              "opaque_attestation_count": opaque_attestation_count, "entries": rows}
     diagnostics = directory / "diagnostics.log"
     chain_failures = diagnostics.read_text().count("Certificate chain for log entry") if diagnostics.exists() else 0
     report["unauthenticated_san_diagnostics"] = {"status": "INFORMATIONAL", "label": "UNAUTHENTICATED-SAN",
