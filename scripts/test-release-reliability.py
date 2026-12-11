@@ -44,7 +44,7 @@ printf '%s\\0' "$@" > "$ARGS"
 printf '%s' "$STDOUT"
 printf '%s' "$STDERR" >&2
 exit "$STATUS"
-''')
+''', newline="\n")
             stub.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                         CALLS=str(self.root / "calls"), ARGS=str(self.root / "args"),

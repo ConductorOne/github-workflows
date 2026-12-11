@@ -617,6 +617,8 @@ function Expand-Archive {
     Microsoft.PowerShell.Archive\\Expand-Archive -Path $Path -DestinationPath $DestinationPath -Force:$Force
 }
 & $env:INSTALLER -Tool node -DestDir $env:INSTALL_DEST
+# -Command otherwise maps a called script's nonzero exit to 1; -File does not.
+exit $LASTEXITCODE
 """
         for case in ("valid", "third", "exhausted", "bad-hash", "bad-layout", "bad-url"):
             with self.subTest(case=case):
