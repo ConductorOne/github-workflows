@@ -11,7 +11,7 @@ on:
         default: v4
   push:
     tags:
-      - v0.0.0+tag1-acceptance-20261211-703f9df
+      - v0.0.20261211703
       - v0.0.0-tag1-acceptance-20261211-703f9df
       - foo
 permissions: {}
