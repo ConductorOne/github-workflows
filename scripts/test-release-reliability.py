@@ -53,6 +53,8 @@ exit "$STATUS"
     def invoke(self, args: list[str]) -> subprocess.CompletedProcess:
         (self.root / "calls").unlink(missing_ok=True)
         result = subprocess.run(args, cwd=self.caller, env=self.env, capture_output=True)
+        self.assertTrue((self.root / "calls").exists(),
+                        f"hook did not reach stub (exit {result.returncode}, bash={shutil.which('bash')}): {result.stdout!r} {result.stderr!r}")
         self.assertEqual((self.root / "calls").read_text(), "call\n")
         self.assertEqual(result.returncode, int(self.env["STATUS"]))
         self.assertEqual(result.stdout, self.env["STDOUT"].encode())
