@@ -2,6 +2,9 @@
 
 The `release.yaml` workflow handles the complete release process for connector repositories, including building, signing, attestation, and publishing.
 
+A release runs only for a pushed version tag; a final version runs only from a commit on the default branch.
+The full rule, the pre-release exception and its reason are in the connector registry's Release Rules, `ductone/connector-registry-api`, `docs/RELEASE_RULES.md`.
+
 ## Overview
 
 ![Release Workflow](diagrams/release-workflow.png)

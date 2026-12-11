@@ -40,6 +40,9 @@ it takes the `ANTHROPIC_API_KEY` secret and nothing else.
 
 Handles building, signing, and publishing connector releases. See [detailed documentation](docs/release-workflow.md) for security properties and internals.
 
+A release runs only for a pushed version tag; a final version runs only from a commit on the default branch.
+The full rule, the pre-release exception and its reason are in the connector registry's Release Rules, `ductone/connector-registry-api`, `docs/RELEASE_RULES.md`.
+
 ### Usage
 
 1. Create a `.github/workflows/release.yaml` file with the following content:
@@ -50,7 +53,7 @@ name: Release
 on:
   push:
     tags:
-      - "*"
+      - "v*"
 
 jobs:
   release:
