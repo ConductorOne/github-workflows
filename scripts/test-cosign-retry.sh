@@ -170,7 +170,8 @@ for command in sign sign-blob attest attest-blob; do
     [[ "$status" -eq 3 && "$count" -eq 3 ]]
 
     # Only the final Error line counts, and unrelated command contexts do not.
-    export FAKE_COSIGN_ERROR="$(printf 'Error: getting signer: %s\nError: unrelated: %s' "$chain" "$chain")"
+    FAKE_COSIGN_ERROR="$(printf 'Error: getting signer: %s\nError: unrelated: %s' "$chain" "$chain")"
+    export FAKE_COSIGN_ERROR
     run_retry 1000 3 10 "$command" artifact
     [[ "$status" -eq 3 && "$count" -eq 3 ]]
 

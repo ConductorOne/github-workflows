@@ -585,16 +585,16 @@ esac
                        if line.startswith("node ") and line.split()[2] == "windows/amd64")
         harness = """
 $ErrorActionPreference = 'Stop'
-$script:attempt = 0
+$global:fixtureDownloads = 0
 function curl.exe {
     if ($args.Count -ne 8 -or ($args[0..5] -join ' ') -cne '-sSfL --connect-timeout 10 --max-time 90 -o') {
         throw 'transfer limits mismatch'
     }
     $archive = $args[6]
     if (-not (Test-Path $archive) -or (Get-Item $archive).Length -ne 0) { throw 'partial file not cleared' }
-    $script:attempt++
+    $global:fixtureDownloads++
     Add-Content -LiteralPath $env:CALLS -Value "download $($args[7])"
-    if ($script:attempt -le [int]$env:FAILURES) {
+    if ($global:fixtureDownloads -le [int]$env:FAILURES) {
         [System.IO.File]::WriteAllText($archive, 'partial')
         $global:LASTEXITCODE = 22
     } else {
