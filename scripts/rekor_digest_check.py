@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -22,6 +23,11 @@ PINNED = {
     "https://github.com/ConductorOne/github-axiomatic-workflows/.github/workflows/release.yaml@refs/tags/v1",
     "https://github.com/ConductorOne/multipass-workflows/.github/workflows/release-artifacts.yaml@refs/tags/v1",
 }
+LANE_WORKFLOWS = {
+    "conductorone/baton-github-test": "https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml",
+    "conductorone/baton-axiomatic-test": "https://github.com/ConductorOne/github-axiomatic-workflows/.github/workflows/release.yaml",
+}
+WATCHED_WORKFLOWS = {san.rsplit("@", 1)[0] for san in PINNED}
 WINDOW = 6 * 3600
 FRESHNESS = 2 * 3600
 
@@ -61,10 +67,25 @@ def timestamp(value):
 def run_identity(entry, get=fetch):
     identity = entry.get("identity", {})
     san = identity.get("subjectAlternativeName", "")
-    if san not in PINNED or identity.get("issuer") != ISSUER:
-        return "ANOMALY", "unexpected workflow identity"
     repository_uri = identity.get("sourceRepositoryURI", "")
     repository = repository_uri.removeprefix("https://github.com/")
+    workflow, _, ref = san.rpartition("@")
+    # Only the two lanes may use their own workflow at a branch or commit.
+    # This is a candidate exception, not LANE until the run evidence joins.
+    lane = (LANE_WORKFLOWS.get(repository.lower()) == workflow
+            and (ref.startswith("refs/heads/") and bool(ref.removeprefix("refs/heads/"))
+                 or re.fullmatch(r"[0-9a-fA-F]{40}", ref) is not None))
+    if identity.get("issuer") != ISSUER:
+        return "ANOMALY", "unexpected workflow issuer"
+    if (repository_uri.startswith("https://github.com/")
+            and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+            and repository.split("/")[0].lower() != "conductorone"
+            and workflow in WATCHED_WORKFLOWS):
+        if san in PINNED:
+            return "OUTSIDE-ORG", f"outside-organisation caller: {repository}"
+        return "OUTSIDE-ORG-REF", f"unexpected workflow ref from outside-organisation caller: {repository}"
+    if san not in PINNED and not lane:
+        return "ANOMALY", "unexpected workflow identity"
     run_uri = identity.get("runInvocationURI", "")
     match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]+)(?:/attempts/([0-9]+))?", run_uri)
     if not repository_uri.startswith("https://github.com/") or not match or match[1] != repository or not identity.get("sourceRepositoryDigest"):
@@ -84,14 +105,18 @@ def run_identity(entry, get=fetch):
         return "ANOMALY", "run repository or commit differs from certificate"
     if run.get("status") != "completed":
         return "PENDING", "run has not concluded"
-    # GitHub returns a call spelling such as @v4 plus a separate canonical ref.
-    references = {item.get("path", "").rsplit("@", 1)[0] + "@" + item.get("ref", "")
+    # GitHub returns a call spelling such as @v4 plus a canonical ref. For a
+    # direct SHA call without ref, retain the actual ref spelled in path.
+    references = {item.get("path", "").rsplit("@", 1)[0] + "@"
+                  + (item.get("ref") or item.get("path", "").rpartition("@")[2])
                   for item in run.get("referenced_workflows", [])}
     if san.removeprefix("https://github.com/") not in references:
-        return "ANOMALY", "run does not reference the pinned workflow"
+        return "ANOMALY", "run does not reference the signed workflow ref"
     signed_at = entry["integrated_time"]
     if not timestamp(run["run_started_at"]) - 600 <= signed_at <= timestamp(run["updated_at"]) + 600:
         return "ANOMALY", "signature time is not plausible for the run"
+    if lane:
+        return "LANE", "authenticated test-lane run on its own non-production workflow ref"
     return "MATCH", "real concluded run on the pinned workflow"
 
 
@@ -139,12 +164,17 @@ def evaluate(entry, state, now, get=fetch):
         if row["status"] == "MONITOR-ERROR":
             state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
         return row
-    if entry.get("kind") != "hashedrekord" or not entry.get("digest"):
-        row.update(status="UNKNOWN", reason="opaque or unsupported signed payload; never compare payloadHash to artifact digest")
-        return row
     first = state.setdefault("first_seen", {}).setdefault(entry["uuid"], now)
     expired = now - first >= WINDOW
     run_status, reason = run_identity(entry, get)
+    if run_status in {"OUTSIDE-ORG", "OUTSIDE-ORG-REF"}:
+        row.update(status="ANOMALY", reason=reason,
+                   anomaly_class="OUTSIDE-ORG" if run_status == "OUTSIDE-ORG" else "UNEXPECTED-WORKFLOW-REF",
+                   outside_org_caller=identity["sourceRepositoryURI"].removeprefix("https://github.com/"))
+        return row
+    if run_status not in {"LANE", "ANOMALY"} and (entry.get("kind") != "hashedrekord" or not entry.get("digest")):
+        row.update(status="UNKNOWN", reason="opaque or unsupported signed payload; never compare payloadHash to artifact digest")
+        return row
     row["run_identity_match"] = "UNKNOWN" if run_status == "PENDING" and "lookup unavailable" in reason else run_status
     if run_status != "MATCH":
         status = "ANOMALY" if run_status == "PENDING" and expired else run_status
@@ -229,14 +259,38 @@ def main():
         for entry in entries:
             try:
                 rows.append(evaluate(entry, state, now, cached_get))
-            except (URLError, KeyError, ValueError, OSError) as error:
-                identity = entry.get("identity", {})
-                rows.append({"uuid": entry["uuid"], "log_index": entry["index"],
+            except (URLError, KeyError, ValueError, OSError, TypeError, AttributeError, HTTPException) as error:
+                identity = entry.get("identity")
+                if not isinstance(identity, dict):
+                    identity = {}
+                rows.append({"uuid": entry.get("uuid"), "log_index": entry.get("index"),
                              "san": identity.get("subjectAlternativeName"), "repository": identity.get("sourceRepositoryURI"),
                              "run_uri": identity.get("runInvocationURI"), "subject_digest": entry.get("digest"),
                              "run_identity_match": "UNKNOWN", "artifact_authorized": "UNKNOWN",
                              "status": "UNKNOWN", "reason": f"lookup unavailable ({type(error).__name__}): {error}"})
                 lookup_failed = True
+    # Public reusable workflows let outsiders mint arbitrary entry volume.
+    # Keep one finding per authenticated caller repository, not per entry.
+    outside_findings = {}
+    deduplicated = []
+    for row in rows:
+        caller = row.get("outside_org_caller")
+        if not caller:
+            deduplicated.append(row)
+            continue
+        key = caller.lower()
+        if key not in outside_findings:
+            row["entry_count"] = 1
+            outside_findings[key] = row
+            deduplicated.append(row)
+        else:
+            finding = outside_findings[key]
+            count = finding["entry_count"] + 1
+            # Prefer the distinct production-identity class in mixed-ref groups.
+            if row["anomaly_class"] == "OUTSIDE-ORG":
+                finding.update(row)
+            finding["entry_count"] = count
+    rows = deduplicated
     state["checkpoint"] = progress
     retry = {row["uuid"] for row in rows
              if (row["status"] in {"PENDING", "MONITOR-ERROR"}

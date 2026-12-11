@@ -58,6 +58,24 @@ unexpected workflow refs and unrecorded digests on artifact-only releases are
 anomalies. In-flight runs and not-yet-published digests stay `PENDING` for at most
 six hours; the pending observations persist across cron runs.
 
+Production identities are the exact `PINNED` tag identities; commit-SHA callers
+are not accepted as production. The only non-production exceptions are
+`ConductorOne/baton-github-test` calling `github-workflows/release.yaml` and
+`ConductorOne/baton-axiomatic-test` calling `github-axiomatic-workflows/release.yaml`
+under `.github/workflows/`. At branch or SHA refs, these become `LANE` only after
+the same repository/commit, concluded-run, signed-ref and signature-time joins
+used for production. Authenticated `LANE` rows do not query release catalogs,
+consume ambiguity budgets or trigger alerts; an unverified lane claim is not
+exempt. Other callers at non-production refs remain anomalies.
+
+Authenticated callers outside the ConductorOne organisation under watched
+production identities are `ANOMALY` rows with `anomaly_class: OUTSIDE-ORG`, even
+if no public catalog exists. Outside callers at other watched workflow refs
+are generic `UNEXPECTED-WORKFLOW-REF` anomalies. The report names the caller and
+deduplicates both forms to one finding per caller repository per monitor run,
+with an `entry_count` (preferring the production-identity class for mixed refs).
+No release-workflow organisation guard is installed by this monitor.
+
 `UNKNOWN` is not success or an anomaly: hidden catalogs (including HTTP 403),
 unknown storage aliases, missing certificate extensions, DSSE/intoto payloads
 and non-joinable signatures are never given invented joins.

@@ -322,8 +322,13 @@ jobs:
       id-token: write
       actions: read
       checks: read
-    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@<reviewed-commit-sha>
+    uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
 ```
+
+Production callers use `@v4`: release roles accept only the exact certificate
+identity `release.yaml@refs/tags/v4`, not a branch or commit-SHA identity.
+Branch/SHA calls from the two designated test repositories are test-lane runs,
+not production releases.
 
 The Homebrew tap token migration is deferred pending an organization administrator:
 provision a short-lived fine-grained `HOMEBREW_TAP_TOKEN` with `contents: write`
@@ -502,14 +507,14 @@ cosign verify-blob-attestation \
   --bundle artifact.provenance.sigstore.json \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
+  --certificate-identity 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4' \
   artifact.zip
 
 # Verify image provenance
 cosign verify-attestation \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@.*' \
+  --certificate-identity 'https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4' \
   public.ecr.aws/conductorone/baton-foo@sha256:abc123
 ```
 
@@ -518,9 +523,10 @@ cosign verify-attestation \
 All attestations are signed with a certificate containing:
 
 - **Issuer:** `https://token.actions.githubusercontent.com`
-- **Identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@<ref>`
+- **Production identity:** `https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4`
 
-Verification requires matching both issuer and identity pattern.
+Production verification requires matching both the issuer and this exact identity.
+Branch and commit-SHA identities are not legitimate production identities.
 
 ## Directory Structure
 

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from http.client import HTTPException, IncompleteRead
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -123,6 +124,152 @@ class MonitorTest(unittest.TestCase):
         self.run["referenced_workflows"] = []
         self.assertEqual(self.evaluate()["status"], "ANOMALY")
 
+    def caller_fixture(self, repository, san):
+        entry = copy.deepcopy(self.entry)
+        entry["identity"].update(sourceRepositoryURI="https://github.com/" + repository,
+                                 runInvocationURI=f"https://github.com/{repository}/actions/runs/123/attempts/1",
+                                 subjectAlternativeName=san)
+        run = copy.deepcopy(self.run)
+        run["repository"]["full_name"] = repository
+        workflow, _, ref = san.removeprefix("https://github.com/").rpartition("@")
+        run["referenced_workflows"] = [{"path": workflow + "@" + ref, "ref": ref}]
+        return entry, run
+
+    def test_authenticated_branch_and_sha_lane_releases_never_alert(self):
+        for repository, workflow in (
+            ("ConductorOne/baton-github-test", "github-workflows"),
+            ("ConductorOne/baton-axiomatic-test", "github-axiomatic-workflows"),
+        ):
+            for ref in ("refs/heads/test-release", "d" * 40):
+                with self.subTest(repository=repository, ref=ref):
+                    san = f"https://github.com/ConductorOne/{workflow}/.github/workflows/release.yaml@{ref}"
+                    entry, run = self.caller_fixture(repository, san)
+                    entry["digest"] = "b" * 64  # Not a production artifact; must not reconcile it.
+                    if ref == "d" * 40:
+                        del run["referenced_workflows"][0]["ref"]  # Direct SHA calls can omit ref.
+                    def get(url):
+                        self.assertEqual(url, f"{monitor.GITHUB}/repos/{repository}/actions/runs/123/attempts/1")
+                        return json.dumps(run).encode()
+                    code, row, state = self.adapter_lookup(get, monitor.WINDOW + 1, entry)
+                    self.assertEqual((code, row["status"], row["run_identity_match"], row["artifact_authorized"]),
+                                     (0, "LANE", "LANE", "UNKNOWN"))
+                    self.assertEqual(state["pending"], [])
+                    self.assertEqual(state["first_seen"], {})
+                    self.assertNotIn("unmatched_hashes", state)
+
+    def test_lane_exception_requires_own_workflow_and_all_run_evidence(self):
+        for repository, workflow in (
+            ("ConductorOne/baton-github-test", "github-workflows"),
+            ("ConductorOne/baton-axiomatic-test", "github-axiomatic-workflows"),
+        ):
+            san = f"https://github.com/ConductorOne/{workflow}/.github/workflows/release.yaml@refs/heads/test-release"
+            for mutation in ("source-uri", "run-uri", "missing-digest", "repository", "commit",
+                             "inflight", "workflow", "ref", "issuer", "signature-time", "other-workflow"):
+                with self.subTest(repository=repository, mutation=mutation):
+                    entry, run = self.caller_fixture(repository, san)
+                    if mutation == "source-uri":
+                        entry["identity"]["sourceRepositoryURI"] = "https://github.com/ConductorOne/example"
+                    elif mutation == "run-uri":
+                        entry["identity"]["runInvocationURI"] = "https://github.com/attacker/spoof/actions/runs/123"
+                    elif mutation == "missing-digest":
+                        del entry["identity"]["sourceRepositoryDigest"]
+                    elif mutation == "repository":
+                        run["repository"]["full_name"] = "attacker/spoof"
+                    elif mutation == "commit":
+                        run["head_sha"] = "e" * 40
+                    elif mutation == "inflight":
+                        run["status"] = "in_progress"
+                    elif mutation == "workflow":
+                        run["referenced_workflows"][0]["path"] = "ConductorOne/other/.github/workflows/release.yaml@test-release"
+                    elif mutation == "ref":
+                        run["referenced_workflows"][0]["ref"] = "refs/heads/different"
+                    elif mutation == "issuer":
+                        entry["identity"]["issuer"] = "https://untrusted.example"
+                    elif mutation == "signature-time":
+                        entry["integrated_time"] = NOW - 86400
+                    else:
+                        other_workflow = "github-axiomatic-workflows" if workflow == "github-workflows" else "github-workflows"
+                        entry["identity"]["subjectAlternativeName"] = san.replace(workflow + "/", other_workflow + "/")
+                    def get(url):
+                        return json.dumps(run).encode() if url.startswith(monitor.GITHUB) else self.get(url)
+                    row = monitor.evaluate(entry, {}, NOW, get)
+                    self.assertNotEqual(row["status"], "LANE")
+                    self.assertNotEqual(row["run_identity_match"], "LANE")
+
+    def test_non_lane_branch_and_sha_callers_remain_anomalies(self):
+        for pinned in monitor.PINNED:
+            for ref in ("refs/heads/test-release", "d" * 40):
+                with self.subTest(pinned=pinned, ref=ref):
+                    san = pinned.rsplit("@", 1)[0] + "@" + ref
+                    entry, _ = self.caller_fixture("ConductorOne/example", san)
+                    code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
+                    self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+                    self.assertEqual(state["pending"], [])
+        # The lanes do not exempt production-tag calls from production checks.
+        entry, run = self.caller_fixture("ConductorOne/baton-github-test", SAN)
+        self.assertEqual(monitor.run_identity(entry, lambda url: json.dumps(run).encode())[0], "MATCH")
+
+    def test_outside_org_callers_are_named_anomalies_even_without_catalogs(self):
+        for pinned in monitor.PINNED:
+            for ref in (pinned.rsplit("@", 1)[1], "refs/heads/test-release", "d" * 40):
+                for kind in ("hashedrekord", "dsse"):
+                    with self.subTest(pinned=pinned, ref=ref, kind=kind):
+                        san = pinned.rsplit("@", 1)[0] + "@" + ref
+                        entry, _ = self.caller_fixture("attacker/public-caller", san)
+                        entry["kind"] = kind
+                        code, row, state = self.adapter_lookup(lambda url: self.fail("unexpected lookup: " + url), entry=entry)
+                        self.assertEqual((code, row["status"]), (1, "ANOMALY"))
+                        self.assertEqual(row["outside_org_caller"], "attacker/public-caller")
+                        self.assertEqual(row["repository"], "https://github.com/attacker/public-caller")
+                        self.assertIn("attacker/public-caller", row["reason"])
+                        self.assertEqual(row["anomaly_class"], "OUTSIDE-ORG" if san in monitor.PINNED else "UNEXPECTED-WORKFLOW-REF")
+                        self.assertEqual(state["pending"], [])
+        entry, _ = self.caller_fixture("ConductorOne-impersonator/example", SAN)
+        self.assertEqual(self.evaluate(entry)["anomaly_class"], "OUTSIDE-ORG")
+        entry["identity"]["issuer"] = "https://untrusted.example"
+        self.assertNotIn("outside_org_caller", self.evaluate(entry))
+        entry["error"] = "UNAUTHENTICATED-SAN"
+        self.assertEqual(self.evaluate(entry)["status"], "INFORMATIONAL")
+
+    def test_outside_org_findings_are_deduplicated_per_caller_per_run(self):
+        for refs in (("refs/heads/test-release",) * 3,
+                     ("d" * 40, "refs/tags/v4", "refs/heads/test-release"),
+                     ("refs/tags/v4",) * 3):
+            with self.subTest(refs=refs), tempfile.TemporaryDirectory() as directory:
+                entries = []
+                for index, (repository, ref) in enumerate(zip(
+                    ("attacker/one", "ATTACKER/ONE", "attacker/one", "attacker/two"), (*refs, refs[0])
+                )):
+                    entry, _ = self.caller_fixture(repository, SAN.rsplit("@", 1)[0] + "@" + ref)
+                    entry["uuid"] = str(index)
+                    entries.append(entry)
+                lane, _ = self.caller_fixture("ConductorOne/baton-github-test", SAN.replace("refs/tags/v4", "refs/heads/test-release"))
+                lane["uuid"] = "lane"
+                # Non-joinable lane claims remain UNKNOWN, not exempt LANE.
+                del lane["identity"]["runInvocationURI"]
+                entries.append(lane)
+                directory = Path(directory)
+                (directory / "checkpoint.txt").write_text("origin\n10\nroot\n")
+                observations = directory / "identities.jsonl"
+                observations.write_text("".join(json.dumps({"UUID": entry["uuid"], "Index": entry["index"]}) + "\n" for entry in entries))
+                helper = directory / "helper"
+                helper.write_text("#!/usr/bin/env python3\nprint(" + repr("\n".join(json.dumps(entry) for entry in entries)) + ")\n")
+                helper.chmod(0o755)
+                argv = ["monitor", "--state-dir", str(directory), "--identities", str(observations),
+                        "--entry-helper", str(helper), "--bootstrap"]
+                with patch.object(sys, "argv", argv), patch.object(monitor, "fetch", self.get), patch.object(monitor.time, "time", return_value=NOW), redirect_stdout(io.StringIO()):
+                    self.assertEqual(monitor.main(), 1)
+                rows = json.loads((directory / "report.json").read_text())["entries"]
+                self.assertEqual(len(rows), 3)
+                findings = [row for row in rows if "outside_org_caller" in row]
+                self.assertEqual(len(findings), 2)
+                self.assertEqual({row["outside_org_caller"].lower(): row["entry_count"] for row in findings},
+                                 {"attacker/one": 3, "attacker/two": 1})
+                self.assertEqual(findings[0]["anomaly_class"], "OUTSIDE-ORG" if "refs/tags/v4" in refs else "UNEXPECTED-WORKFLOW-REF")
+                self.assertEqual(rows[-1]["status"], "UNKNOWN")
+                self.assertEqual(json.loads((directory / "reconciliation.json").read_text())["pending"], [])
+                self.assertEqual(observations.read_text(), "")
+
     def test_unknown_run_still_checks_artifact_authorization(self):
         for missing in ("runInvocationURI", "sourceRepositoryDigest"):
             entry = copy.deepcopy(self.entry)
@@ -193,6 +340,12 @@ class MonitorTest(unittest.TestCase):
         for kind in ("dsse", "intoto"):
             row = self.evaluate(dict(self.entry, kind=kind))
             self.assertEqual((row["status"], row["artifact_authorized"]), ("UNKNOWN", "UNKNOWN"))
+            entry = copy.deepcopy(self.entry)
+            entry["kind"] = kind
+            del entry["digest"]
+            del entry["identity"]["runInvocationURI"]
+            code, row, _ = self.adapter_lookup(lambda url: self.fail("opaque payload must not query release data"), entry=entry)
+            self.assertEqual((code, row["status"], row["artifact_authorized"]), (0, "UNKNOWN", "UNKNOWN"))
         self.catalog["catalogs"] = {}
         self.assertEqual(self.evaluate()["status"], "UNKNOWN")
         self.setUp()
@@ -353,7 +506,7 @@ class MonitorTest(unittest.TestCase):
         healthy = copy.deepcopy(self.entry)
         healthy["uuid"] = "healthy"
         healthy["identity"]["runInvocationURI"] = self.entry["identity"]["runInvocationURI"].replace("/123/", "/124/")
-        for error_type in ("KeyError", "JSONDecodeError", "ValueError", "TimeoutError"):
+        for error_type in ("KeyError", "JSONDecodeError", "ValueError", "TimeoutError", "AttributeError", "IncompleteRead"):
             for age in (0, monitor.WINDOW + 1):
                 with self.subTest(error_type=error_type, age=age), tempfile.TemporaryDirectory() as directory:
                     directory = Path(directory)
@@ -372,9 +525,13 @@ class MonitorTest(unittest.TestCase):
                                 return b"{"
                             if error_type == "TimeoutError":
                                 raise TimeoutError("fixture read timeout")
+                            if error_type == "IncompleteRead":
+                                raise IncompleteRead(b"truncated", 100)
                             run = copy.deepcopy(self.run)
                             if error_type == "KeyError":
                                 del run["run_started_at"]
+                            elif error_type == "AttributeError":
+                                run["run_started_at"] = None
                             else:
                                 run["run_started_at"] = "not a timestamp"
                             return json.dumps(run).encode()
@@ -391,11 +548,40 @@ class MonitorTest(unittest.TestCase):
                     self.assertEqual(state["pending"], [] if age >= monitor.WINDOW else [{"UUID": "fixture", "Index": 42}])
                     self.assertEqual(observations.read_text(), "")
 
+    def test_array_and_null_dist_indexes_emit_unknown_and_persist_reports(self):
+        for boundary in ("catalog", "release"):
+            for payload in (b"[]", b"null"):
+                with self.subTest(boundary=boundary, payload=payload):
+                    endpoint = (monitor.DIST + "/index.json" if boundary == "catalog"
+                                else monitor.DIST + "/releases/ConductorOne/example/index.json")
+                    def malformed(url):
+                        return payload if url == endpoint else self.get(url)
+                    code, row, state = self.adapter_lookup(malformed)
+                    self.assertEqual((code, row["status"]), (1, "UNKNOWN"))
+                    self.assertIn("TypeError", row["reason"])
+                    self.assertEqual(state["pending"], [{"UUID": "fixture", "Index": 42}])
+
+    def test_malformed_helper_metadata_cannot_raise_from_error_handler(self):
+        for mutation in ("missing-index", "null-identity", "list-identity"):
+            with self.subTest(mutation=mutation):
+                entry = copy.deepcopy(self.entry)
+                if mutation == "missing-index":
+                    del entry["index"]
+                else:
+                    entry["identity"] = None if mutation == "null-identity" else ["malformed"]
+                code, row, state = self.adapter_lookup(self.get, entry=entry)
+                self.assertEqual((code, row["status"]), (1, "UNKNOWN"))
+                self.assertIn("KeyError" if mutation == "missing-index" else "AttributeError", row["reason"])
+                self.assertEqual(row["log_index"], None if mutation == "missing-index" else 42)
+                self.assertEqual(state["pending"], [{"UUID": "fixture", "Index": 42}])
+
     def test_lookup_exceptions_still_emit_unknown_rows_and_fail(self):
         for boundary in ("run", "release"):
             for error in (URLError("fixture offline"), KeyError("fixture missing field"),
                           ValueError("fixture malformed JSON"), OSError("fixture read error"),
-                          TimeoutError("fixture read timeout")):
+                          TimeoutError("fixture read timeout"), TypeError("fixture null JSON"),
+                          AttributeError("fixture null timestamp"), HTTPException("fixture HTTP framing error"),
+                          IncompleteRead(b"truncated", 100)):
                 for age in (0, monitor.WINDOW - 1, monitor.WINDOW, monitor.WINDOW + 1):
                     with self.subTest(boundary=boundary, error=type(error).__name__, age=age):
                         def broken(url):
@@ -587,6 +773,10 @@ else:
                 ("fork-artifact", {"head_repository_id": 2}, {},
                  ".workflow_run.head_repository_id == .workflow_run.repository_id"),
                 ("fork-run", {}, {"head_repository": {"full_name": "attacker/github-workflows"}},
+                 '[ "$candidate_repository" = "$GITHUB_REPOSITORY" ]'),
+                ("null-head-repository", {}, {"head_repository": None},
+                 '[ "$candidate_repository" = "$GITHUB_REPOSITORY" ]'),
+                ("case-variant-repository", {}, {"head_repository": {"full_name": "conductorone/github-workflows"}},
                  '[ "$candidate_repository" = "$GITHUB_REPOSITORY" ]'),
                 ("pull-request", {}, {"event": "pull_request"}, event_guard),
                 ("pull-request-target", {}, {"event": "pull_request_target"}, event_guard),
