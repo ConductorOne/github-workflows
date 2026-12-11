@@ -27,6 +27,7 @@ test-scripts:
 	bash scripts/test-normalize-release-options.sh
 	python3 scripts/test-release-config-templates.py
 	python3 scripts/test-release-tokens.py
+	python3 scripts/test-release-tag.py
 	python3 scripts/test-check-image-locks.py
 	python3 scripts/test-windows-pre-build-script.py
 	python3 scripts/test-safe-relative-path.py

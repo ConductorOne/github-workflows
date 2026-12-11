@@ -1,0 +1,52 @@
+# TAG-1.17 acceptance only: never call the publishing release workflow for negative cases.
+# For push cases, an isolated caller uses this workflow at the candidate SHA with
+# tag: ${{ github.ref_name }} (or hard-coded v9.9.9 for the foo mismatch case).
+# Dispatch with an existing tag as input must fail, even when dispatched on that tag.
+name: Test release tag validation
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to validate (dispatch must fail)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  validate-inputs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout connector workflows
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        with:
+          path: _workflows
+          repository: ConductorOne/github-workflows
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Enforce runner CA trust
+        uses: ./_workflows/.github/actions/ca-trust-guard
+
+      - name: Validate release tag
+        working-directory: _workflows
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash ./scripts/validate-release-tag.sh

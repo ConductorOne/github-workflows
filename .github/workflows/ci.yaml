@@ -9,6 +9,7 @@ on:
       - .github/workflows/ci.yaml
       - .github/workflows/verify.yaml
       - .github/workflows/release.yaml
+      - .github/workflows/test-release-tag.yaml
       - .github/actions/**
       - .gitattributes
       - actions/**
@@ -25,6 +26,7 @@ on:
       - .github/workflows/ci.yaml
       - .github/workflows/verify.yaml
       - .github/workflows/release.yaml
+      - .github/workflows/test-release-tag.yaml
       - .github/actions/**
       - .gitattributes
       - actions/**
