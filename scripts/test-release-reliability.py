@@ -52,7 +52,11 @@ exit "$STATUS"
 
     def invoke(self, args: list[str]) -> subprocess.CompletedProcess:
         (self.root / "calls").unlink(missing_ok=True)
-        result = subprocess.run(args, cwd=self.caller, env=self.env, capture_output=True)
+        # Resolve like Go's exec.LookPath; Windows CreateProcess otherwise finds
+        # System32's WSL bash before consulting the supplied PATH.
+        executable = shutil.which(args[0], path=self.env["PATH"])
+        self.assertIsNotNone(executable)
+        result = subprocess.run([executable, *args[1:]], cwd=self.caller, env=self.env, capture_output=True)
         self.assertTrue((self.root / "calls").exists(),
                         f"hook did not reach stub (exit {result.returncode}, bash={shutil.which('bash')}): {result.stdout!r} {result.stderr!r}")
         self.assertEqual((self.root / "calls").read_text(), "call\n")
