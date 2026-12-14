@@ -66,21 +66,21 @@ jobs:
           fi
 
       - name: Checkout baton-regression
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ConductorOne/baton-regression
           token: ${{ secrets.RELENG_GITHUB_TOKEN || github.token }}
           path: baton-regression
 
       - name: Checkout connector
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.connector-repo || github.repository }}
           ref: ${{ inputs.connector-ref || github.sha }}
           path: ${{ inputs.connector }}
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: baton-regression/go.mod
           cache-dependency-path: |
@@ -96,6 +96,9 @@ jobs:
 
       - name: Build connector
         working-directory: ${{ inputs.connector }}
+        env:
+          # setup-go v7 exports local; preserve auto-selection for a newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           CONNECTOR_NAME="${{ inputs.connector }}"
           # Handle both "okta" and "baton-okta" formats
@@ -109,6 +112,9 @@ jobs:
       - name: Run verification
         id: verify
         working-directory: baton-regression
+        env:
+          # setup-go v7 exports local; verification loads/builds the potentially newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           set +e
 
@@ -156,6 +162,9 @@ jobs:
         id: nilcheck
         if: ${{ !inputs.skip-nilcheck }}
         working-directory: baton-regression
+        env:
+          # setup-go v7 exports local; nil analysis may load the newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           set +e
 
@@ -179,7 +188,7 @@ jobs:
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-report-${{ inputs.connector }}
           path: |

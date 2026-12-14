@@ -311,16 +311,30 @@ their signing or AWS credentials.
 Review and organization Actions policy own action drift. Custody below describes
 explicit inputs; job-scoped credentials remain available according to permissions.
 
+`scripts/test-action-pins.py`, run by `make test-scripts`, parses every workflow
+and action manifest with YAML source positions. Other-repository job and step
+references, including subpaths, require full commit pins and same-line exact
+release comments. Only the three existing `get-baton@v4` composite-action sites
+are exempt; local paths remain local. Review checks release age and tag truth,
+not the lint. CI runs for every workflow and action-manifest change.
+
+Direct `run:` downloads (`curl`, `wget`, `Invoke-WebRequest`, and
+`gh release download`) fail closed without review bound to the file, step, and
+entire command content. The existing release-metadata API read is a separate,
+content-hashed exception, not permission to install a tool. This bounded check
+does not follow scripts: the locked installer checks digests before extraction,
+while `actions/get-baton/get-baton.sh` remains outside this lint's coverage.
+
 | Action | SHA | Which job | Custody / why retained instead of `run:` |
 | --- | --- | --- | --- |
-| actions/checkout | `fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09` | All jobs except notify-release-failure; locked-tools gon checkout | Job-scoped `GITHUB_TOKEN`; `persist-credentials: false`. Retained for authenticated, cross-platform checkout and credential cleanup rather than duplicating that lifecycle in shell. |
-| actions/github-script | `f28e40c7f34bde8b3046d885e986cb6290c5673b` | record-registry-api | Job OIDC credentials; masked registry-audience token output. Retained for the Actions OIDC toolkit and output masking rather than reimplementing token exchange in shell. |
+| actions/checkout | `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1) | All jobs except notify-release-failure; locked-tools gon checkout | Job-scoped `GITHUB_TOKEN`; `persist-credentials: false`. Retained for authenticated, cross-platform checkout and credential cleanup rather than duplicating that lifecycle in shell. |
+| actions/github-script | `3a2844b7e9c422d3c10d287c895573f7108da1b3` (v9.0.0) | record-registry-api | Job OIDC credentials; masked registry-audience token output. Retained for the Actions OIDC toolkit and output masking rather than reimplementing token exchange in shell. |
 | sigstore/cosign-installer | `881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4) | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Tool bootstrap in OIDC-enabled jobs; no explicit secret input. All five steps explicitly request cosign v2.6.6, not the installer's default v3. Retained for verified cross-platform cosign installation rather than replacing its bootstrap trust checks with a download command. |
-| apple-actions/import-codesign-certs | `253ddeeac23f2bdad1646faac5c8c2832e800071` | goreleaser-binaries | Step inputs `APPLE_SIGNING_KEY_P12` and `APPLE_SIGNING_KEY_P12_PASSWORD`. Retained for temporary macOS keychain setup and post-job cleanup, which a single `run:` step would not preserve. |
-| aws-actions/configure-aws-credentials | `61815dcd50bd041e203e49132bacad1fd04d2708` | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Exchanges job OIDC for scoped AWS role credentials. Retained for OIDC role assumption, credential masking and cleanup rather than a shell-owned credential lifecycle. |
-| aws-actions/amazon-ecr-login | `03f1aad4c6c7ffd436567f42f9384779290529bd` | goreleaser-docker, verify-release | Job AWS credentials; registry authentication for publishing or pulling. Retained for registry login and post-job logout rather than leaving shell-created Docker authentication behind. |
-| docker/setup-qemu-action | `c7c53464625b32c7a7e944ae62b3e17d2b600130` | goreleaser-docker | Digest-pinned binfmt setup in an OIDC-enabled job; no explicit secret input. Retained for supported-platform discovery and binfmt setup rather than duplicating the action's host integration in shell. |
-| masci/datadog | `93a16378298f4e1980f13f6b412c0b8e66b96185` | notify-release-failure | `DATADOG_API_KEY` (Datadog org write key), only step `with: api-key`; non-signing, notification only. Event-only job gated by `if: failure()`: it runs only after a release has already failed, so a notification outage cannot fail a good release. The event step does not use `continue-on-error`; the five-minute job timeout bounds notification work and is a behavioral limit, not action pinning. Retained for the isolated failure-event integration rather than adding API-key handling and event serialization to a shell step. Re-pin review: diff the action's tag-to-SHA source; re-pinning is manual (no Renovate tracking exists for workflow SHAs). |
+| apple-actions/import-codesign-certs | `288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c` (v7.2.0) | goreleaser-binaries | Step inputs `APPLE_SIGNING_KEY_P12` and `APPLE_SIGNING_KEY_P12_PASSWORD`. The v7 action grants the Apple signing tools access (not arbitrary applications) and deletes its temporary keychain in the post step, after signing. Retained for that setup and cleanup lifecycle, which a single `run:` step would not preserve. |
+| aws-actions/configure-aws-credentials | `45666896f5d8e0f10ae255413f3a4cdd03bdc8f5` (v6.3.1) | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Exchanges job OIDC for scoped AWS role credentials. Retained for OIDC role assumption, credential masking and cleanup rather than a shell-owned credential lifecycle. |
+| aws-actions/amazon-ecr-login | `7290e214a610b32bc0eef81748948b6d466a8783` (v2.2.0) | goreleaser-docker, verify-release | Job AWS credentials; registry authentication for publishing or pulling. Retained for registry login and post-job logout rather than leaving shell-created Docker authentication behind. |
+| docker/setup-qemu-action | `99012661954931238ded8c8b007157a8430204e1` (v4.4.0) | goreleaser-docker | Digest-pinned binfmt setup with `cache-image: false` in an OIDC-enabled job; no explicit secret input. Retained for supported-platform discovery and binfmt setup rather than duplicating the action's host integration in shell. |
+| masci/datadog | `aadd4fb98a29438db71fae50c698cad8bc782ad3` (v2.0.7) | notify-release-failure | `DATADOG_API_KEY` (Datadog org write key), only step `with: api-key`; non-signing, notification only. Event-only job gated by `if: failure()`: it runs only after a release has already failed, so a notification outage cannot fail a good release. The event step does not use `continue-on-error`; the five-minute job timeout bounds notification work and is a behavioral limit, not action pinning. Retained for the isolated failure-event integration rather than adding API-key handling and event serialization to a shell step. Re-pin review: diff the action's tag-to-SHA source; re-pinning is manual (no Renovate tracking exists for workflow SHAs). |
 
 The [N12 installer smoke recorded in #178](https://github.com/ConductorOne/github-workflows/pull/178)
 verified the requested v2.6.6 release signature and installed `GitVersion: v2.6.6`
@@ -487,7 +501,8 @@ failure-only Datadog action is also commit-pinned.
 Buildx is never downloaded: `scripts/setup-release-buildx.sh` prints the
 runner-bundled plugin's version, fails if it is absent, and creates a builder
 with `moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea`.
-QEMU uses `tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0`.
+QEMU uses `tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0`
+with image caching disabled.
 The setup-buildx action was not retained because even `install: false` can
 download a plugin when the runner's plugin is unavailable.
 

@@ -124,7 +124,7 @@ jobs:
 
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -193,7 +193,7 @@ jobs:
       brew_tap: ${{ steps.release-options.outputs.brew_tap }}
     steps:
       - name: Checkout pinned connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -291,7 +291,7 @@ jobs:
       github_prerelease: ${{ steps.github-release.outputs.prerelease }}
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -311,7 +311,7 @@ jobs:
 
       - name: Checkout caller repo
         if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _caller
           repository: ${{ github.event.repository.full_name }}
@@ -424,7 +424,7 @@ jobs:
       released_at: ${{ steps.release-meta.outputs.released_at }}
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -442,7 +442,7 @@ jobs:
           tools: go,gon,syft,goreleaser
 
       - name: Checkout caller repo
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _caller
           repository: ${{ github.event.repository.full_name }}
@@ -516,13 +516,13 @@ jobs:
           envsubst < templates/.slsa-provenance-predicate-template.json.tmpl | tee "${GENERATED_DIR}/predicate.json"
 
       - name: Import Keychain Certs
-        uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         with:
           p12-file-base64: ${{ secrets.APPLE_SIGNING_KEY_P12 }}
           p12-password: ${{ secrets.APPLE_SIGNING_KEY_P12_PASSWORD }}
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
           aws-region: us-west-2
@@ -747,7 +747,7 @@ jobs:
       windows_manifest: ${{ steps.generate-windows-manifest.outputs.windows_manifest }}
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -769,7 +769,7 @@ jobs:
         run: git config --system core.longpaths true
 
       - name: Checkout caller repo
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _caller
           repository: ${{ github.event.repository.full_name }}
@@ -968,7 +968,7 @@ jobs:
           ls "${CALLER_DIST}"/*.sbom.sigstore.json
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
           aws-region: us-west-2
@@ -1033,7 +1033,7 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -1051,7 +1051,7 @@ jobs:
           tools: go,goreleaser
 
       - name: Checkout caller repo
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _caller
           repository: ${{ github.event.repository.full_name }}
@@ -1173,8 +1173,9 @@ jobs:
 
       - name: Set up QEMU
         if: inputs.docker == true || inputs.lambda == true
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
+          cache-image: false
           platforms: linux/arm64
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
@@ -1184,14 +1185,14 @@ jobs:
 
       - name: Configure Public ECR AWS credentials via OIDC
         if: inputs.docker == true
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
           aws-region: us-east-1
 
       - name: Login to Public ECR
         if: inputs.docker == true
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         with:
           registry-type: public
 
@@ -1223,14 +1224,14 @@ jobs:
 
       - name: Configure Lambda ECR AWS credentials via OIDC
         if: inputs.lambda == true
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: "arn:aws:iam::168442440833:role/${{ steps.role-names.outputs.ecr_push_role_name }}"
           aws-region: us-west-2
 
       - name: Login to Lambda ECR
         if: inputs.lambda == true
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
       - name: Run GoReleaser for Lambda
         if: inputs.lambda == true
@@ -1331,7 +1332,7 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -1390,7 +1391,7 @@ jobs:
           cosign-release: v2.6.6
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
           aws-region: us-west-2
@@ -1596,7 +1597,7 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout connector workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _workflows
           repository: ConductorOne/github-workflows
@@ -1614,7 +1615,7 @@ jobs:
           tools: go
 
       - name: Checkout connector repo
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: _connector
           repository: ${{ github.event.repository.full_name }}
@@ -1650,7 +1651,7 @@ jobs:
 
       - name: Get GitHub OIDC token for registry API
         id: registry-oidc
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             try {
@@ -1770,7 +1771,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout shared workflows
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ConductorOne/github-workflows
           ref: ${{ job.workflow_sha }}
@@ -1789,14 +1790,14 @@ jobs:
       # anonymous rate limit, which shared runner addresses exhaust.
       - name: Configure Public ECR AWS credentials via OIDC
         if: inputs.docker == true
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/GHA-PublicECRPull
           aws-region: us-east-1
 
       - name: Login to Public ECR
         if: inputs.docker == true
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         with:
           registry-type: public
 
@@ -1889,7 +1890,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Send Datadog event on failure
-        uses: masci/datadog@93a16378298f4e1980f13f6b412c0b8e66b96185 # v1
+        uses: masci/datadog@aadd4fb98a29438db71fae50c698cad8bc782ad3 # v2.0.7
         with:
           api-key: ${{ secrets.DATADOG_API_KEY }}
           api-url: https://us3.datadoghq.com/

@@ -20,8 +20,8 @@ class RepositoryCiTest(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"pull_request", "push"})
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
         expected_paths = {"cmd/**", ".github/actions/**", "actions/**", "scripts/**", "tools/**",
-                          "go.*", "renovate.json", "templates/**", ".github/workflows/ci.yaml",
-                          ".github/workflows/verify.yaml", ".github/workflows/release.yaml", "Makefile", ".gitattributes"}
+                          "go.*", "renovate.json", "templates/**", ".github/workflows/**",
+                          "**/action.y*ml", "Makefile", ".gitattributes"}
         pull_paths = set(workflow["on"]["pull_request"]["paths"])
         self.assertTrue(expected_paths <= pull_paths)
         self.assertEqual(pull_paths, set(workflow["on"]["push"]["paths"]))
@@ -40,7 +40,8 @@ class RepositoryCiTest(unittest.TestCase):
                         self.assertFalse(step["with"]["persist-credentials"])
         runs = [step.get("run", "") for step in workflow["jobs"]["shell-tests"]["steps"]]
         self.assertEqual(runs.count("make test-scripts"), 1)
-        for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py", "test-check-image-locks.py"):
+        for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py",
+                     "test-check-image-locks.py", "test-action-pins.py"):
             self.assertIn(test, (ROOT / "Makefile").read_text())
             self.assertFalse(any(test in run for run in runs), "make target must not be duplicated inline")
         review = load_yaml(".github/workflows/general-pr-review.yaml")
@@ -62,6 +63,29 @@ class RepositoryCiTest(unittest.TestCase):
         workflow = load_yaml(".github/workflows/verify.yaml")
         self.assertEqual(set(workflow["on"]), {"workflow_call"})
         self.assertEqual(set(workflow["jobs"]), {"lint", "test", "docs", "regression"})
+
+    def test_regression_allows_newer_go_only_for_connector_operations(self):
+        workflow = load_yaml(".github/workflows/regression.yaml")
+        steps = workflow["jobs"]["verify"]["steps"]
+        setup = next(step for step in steps if step.get("name") == "Set up Go")
+        self.assertEqual(setup["with"]["go-version-file"], "baton-regression/go.mod")
+        overrides = [step for step in steps if "GOTOOLCHAIN" in step.get("env", {})]
+        self.assertEqual(len(overrides), 3)
+        self.assertEqual({step["name"] for step in overrides},
+                         {"Build connector", "Run verification", "Run nil pointer analysis"})
+        for step in overrides:
+            self.assertEqual(step["env"]["GOTOOLCHAIN"], "auto")
+        self.assertEqual(overrides[0]["working-directory"], "${{ inputs.connector }}")
+        release = load_yaml(".github/workflows/release.yaml")
+        for job in release["jobs"].values():
+            self.assertNotEqual(job.get("env", {}).get("GOTOOLCHAIN"), "auto")
+            for step in job.get("steps", []):
+                self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
+        verify = load_yaml(".github/workflows/verify.yaml")
+        for job in verify["jobs"].values():
+            self.assertNotEqual(job.get("env", {}).get("GOTOOLCHAIN"), "auto")
+            for step in job.get("steps", []):
+                self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
 
     def test_shellcheck_inventory_includes_every_repository_shell_source(self):
         with tempfile.TemporaryDirectory(prefix="ci lint ") as directory:
