@@ -1024,10 +1024,10 @@ jobs:
     if: inputs.docker == true || inputs.lambda == true
     needs: [determine-workflows-ref, release-preflight]
     permissions:
-      id-token: write
       contents: read
     outputs:
-      images_manifest: ${{ steps.extract-images.outputs.images_manifest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      handoff_sha256: ${{ steps.handoff.outputs.handoff_sha256 }}
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
@@ -1039,6 +1039,21 @@ jobs:
           repository: ConductorOne/github-workflows
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+
+      - name: Assert no signing identity
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
+              if (process.env[name] !== undefined) throw new Error('Unexpected identity provider')
+            }
+            let denied = false
+            try { await core.getIDToken('gw6-isolation-probe') }
+            catch (error) {
+              if (!error.message.includes('Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable')) throw error
+              denied = true
+            }
+            if (!denied) throw new Error('Build job obtained a signing identity')
 
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
@@ -1066,24 +1081,6 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: bash _workflows/scripts/verify-release-checkout.sh _caller
 
-      - name: Derive AWS role names
-        id: role-names
-        if: inputs.docker == true || inputs.lambda == true
-        working-directory: _workflows
-        shell: bash
-        env:
-          REPO_OWNER: ${{ github.event.repository.owner.login }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GHA-Artifacts- \
-            --suffix "${REPO_OWNER}-${REPO_NAME}" \
-            --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GitHubActionsECRPushRole- \
-            --suffix "${REPO_NAME}" \
-            --output-name ecr_push_role_name >> "$GITHUB_OUTPUT"
-
       - name: Check caller Go requirement
         env:
           EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
@@ -1091,88 +1088,25 @@ jobs:
           LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
         run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _caller/go.mod _workflows/go.mod
 
-      - name: Install cosign
-        if: inputs.docker == true
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v2.6.6
-
-      - name: Generate configs for Docker OCI
-        if: inputs.docker == true
+      - name: Generate image build configs
         working-directory: _workflows
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
-          DOCKERFILE_PATH: ../_workflows/_generated/Dockerfile
-          DIST_DIR: dist/oci
-          PUBLIC_ECR_PUBLISH_TAG: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          # For provenance predicate template
-          WORKFLOWS_REF: ${{ needs.determine-workflows-ref.outputs.ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          # Custom Dockerfile template from caller repo (if provided)
           CUSTOM_DOCKERFILE_TEMPLATE: ${{ inputs.dockerfile_template }}
-          # Extra files to include in Docker build context (comma-separated)
-          DOCKER_EXTRA_FILES: ${{ inputs.docker_extra_files }}
         run: |
-          set -o pipefail
-          mkdir -p "${GENERATED_DIR}"
-          export BUILD_STARTED_ON=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          # Generate Dockerfile from custom template or default
-          if [ -n "${CUSTOM_DOCKERFILE_TEMPLATE}" ]; then
-            CUSTOM_PATH="../_caller/${CUSTOM_DOCKERFILE_TEMPLATE}"
-            if [ ! -f "${CUSTOM_PATH}" ]; then
-              echo "::error::Custom Dockerfile template not found: ${CUSTOM_DOCKERFILE_TEMPLATE}"
-              exit 1
-            fi
-            echo "Using custom Dockerfile template: ${CUSTOM_DOCKERFILE_TEMPLATE}"
-            envsubst '$REPO_NAME' < "${CUSTOM_PATH}" | tee "${GENERATED_DIR}/Dockerfile"
+          set -euo pipefail
+          mkdir -p "$GENERATED_DIR"
+          if [ -n "$CUSTOM_DOCKERFILE_TEMPLATE" ]; then
+            envsubst '$REPO_NAME' < "../_caller/$CUSTOM_DOCKERFILE_TEMPLATE" > "$GENERATED_DIR/Dockerfile"
           else
-            echo "Using default Dockerfile template"
-            envsubst '$REPO_NAME' < templates/.Dockerfile-template.tmpl | tee "${GENERATED_DIR}/Dockerfile"
+            envsubst '$REPO_NAME' < templates/.Dockerfile-template.tmpl > "$GENERATED_DIR/Dockerfile"
           fi
-
-          # Build EXTRA_FILES_BLOCK for goreleaser template substitution
-          # This will be empty string if no extra files, or the YAML block if specified
-          export EXTRA_FILES_BLOCK=""
-          if [ -n "${DOCKER_EXTRA_FILES}" ]; then
-            echo "Adding extra files to Docker build context: ${DOCKER_EXTRA_FILES}"
-            
-            # Validate files exist and build the YAML block
-            EXTRA_FILES_BLOCK="    extra_files:"$'\n'
-            IFS=',' read -ra FILES <<< "${DOCKER_EXTRA_FILES}"
-            for file in "${FILES[@]}"; do
-              file=$(echo "$file" | xargs)  # trim whitespace
-              if [ ! -e "../_caller/${file}" ]; then
-                echo "::error::Extra file/directory not found: ${file}"
-                exit 1
-              fi
-              EXTRA_FILES_BLOCK="${EXTRA_FILES_BLOCK}      - ${file}"$'\n'
-            done
-            export EXTRA_FILES_BLOCK
-          fi
-
-          # Generate goreleaser config with all substitutions
-          envsubst < templates/.goreleaser-docker-oci-template.yaml.tmpl | tee "${GENERATED_DIR}/.goreleaser.docker.yaml"
-
-          envsubst < templates/.slsa-provenance-predicate-template.json.tmpl | tee "${GENERATED_DIR}/predicate.json"
-
-      - name: Generate configs for Lambda
-        if: inputs.lambda == true
-        working-directory: _workflows
-        env:
-          REPO_NAME: ${{ github.event.repository.name }}
-          GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
-          DOCKERFILE_LAMBDA_PATH: ../_workflows/_generated/Dockerfile.lambda
-          DIST_DIR: dist/lambda
-        run: |
-          set -o pipefail
-          mkdir -p "${GENERATED_DIR}"
-          envsubst '$REPO_NAME' < templates/.Dockerfile-lambda-template.tmpl | tee "${GENERATED_DIR}/Dockerfile.lambda"
-          envsubst < templates/.goreleaser-docker-lambda-template.yaml.tmpl | tee "${GENERATED_DIR}/.goreleaser.lambda.yaml"
+          envsubst '$REPO_NAME' < templates/.Dockerfile-lambda-template.tmpl > "$GENERATED_DIR/Dockerfile.lambda"
+          DIST_DIR=dist/oci envsubst < templates/.goreleaser-docker-oci-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.docker.yaml"
+          DIST_DIR=dist/lambda envsubst < templates/.goreleaser-docker-lambda-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.lambda.yaml"
 
       - name: Set up QEMU
-        if: inputs.docker == true || inputs.lambda == true
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           cache-image: false
@@ -1180,139 +1114,43 @@ jobs:
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
       - name: Set up Docker Buildx
-        if: inputs.docker == true || inputs.lambda == true
         run: bash _workflows/scripts/setup-release-buildx.sh
 
-      - name: Configure Public ECR AWS credentials via OIDC
-        if: inputs.docker == true
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
-        with:
-          role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
-          aws-region: us-east-1
-
-      - name: Login to Public ECR
-        if: inputs.docker == true
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
-        with:
-          registry-type: public
-
-      - name: Run GoReleaser for Docker OCI
-        if: inputs.docker == true
+      - name: Build image files without publishing
         working-directory: _caller
-        run: goreleaser release --clean --config ../_workflows/_generated/.goreleaser.docker.yaml
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
-          COSIGN_EXPERIMENTAL: "1"
-
-      - name: Preflight and publish Public ECR release tags
-        if: inputs.docker == true
-        working-directory: _workflows
-        shell: bash
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ inputs.tag }}
-          CANDIDATE_TAG: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          VERSION="${RELEASE_TAG#v}"
-          go run ./cmd/publish-public-ecr-release-tags \
-            -repository-name "$REPO_NAME" \
-            -version-tag "$VERSION" \
-            -candidate-tag "$CANDIDATE_TAG" \
-            -digest-file "../_caller/dist/oci/${REPO_NAME}_${VERSION}_digests.txt"
-
-      - name: Configure Lambda ECR AWS credentials via OIDC
-        if: inputs.lambda == true
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
-        with:
-          role-to-assume: "arn:aws:iam::168442440833:role/${{ steps.role-names.outputs.ecr_push_role_name }}"
-          aws-region: us-west-2
-
-      - name: Login to Lambda ECR
-        if: inputs.lambda == true
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
-
-      - name: Run GoReleaser for Lambda
-        if: inputs.lambda == true
-        working-directory: _caller
-        run: goreleaser release --clean --config ../_workflows/_generated/.goreleaser.lambda.yaml
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
+          PUBLIC_IMAGE: ${{ inputs.docker }}
+          LAMBDA_IMAGE: ${{ inputs.lambda }}
+          DOCKER_EXTRA_FILES: ${{ inputs.docker_extra_files }}
+        run: bash ../_workflows/scripts/build-release-images.sh
 
-      - name: Extract image digests from GoReleaser assets
-        id: extract-images
-        if: inputs.docker == true || inputs.lambda == true
-        working-directory: _workflows
+      - name: Prepare image handoff
+        id: handoff
         env:
-          CALLER_DIST_OCI: ../_caller/dist/oci
-          CALLER_DIST_LAMBDA: ../_caller/dist/lambda
-        run: |
-          IMAGES_JSON=$(go run ./cmd/extract-images \
-            -include-public=${{ inputs.docker }} \
-            -include-lambda=${{ inputs.lambda }} \
-            -asset-dir "${CALLER_DIST_OCI}" \
-            -lambda-asset-dir "${CALLER_DIST_LAMBDA}" \
-            -repo-name "${{ github.event.repository.name }}" \
-            -tag "${{ inputs.tag }}")
-
-          # Debug output
-          echo "$IMAGES_JSON"
-
-          # Write to GITHUB_OUTPUT for job output
-          {
-            echo "images_manifest<<EOF"
-            echo "$IMAGES_JSON"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Generate SLSA provenance for images
-        if: inputs.docker == true
-        working-directory: _workflows
-        env:
+          REPO_NAME: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ inputs.tag }}
-          CALLER_DIST_OCI: ../_caller/dist/oci
-        shell: bash
+          PUBLIC_IMAGE: ${{ inputs.docker }}
+          LAMBDA_IMAGE: ${{ inputs.lambda }}
         run: |
           set -euo pipefail
+          options=()
+          if [ "$PUBLIC_IMAGE" = true ]; then options+=(--docker); fi
+          if [ "$LAMBDA_IMAGE" = true ]; then options+=(--lambda); fi
+          python3 _workflows/scripts/release-handoff.py create --producer docker \
+            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/image-handoff \
+            --target _handoff "${options[@]}" >> "$GITHUB_OUTPUT"
 
-          VERSION="${RELEASE_TAG#v}"  # Remove 'v' prefix
-
-          # Read digests from the digest file
-          DIGEST_FILE="${CALLER_DIST_OCI}/${{ github.event.repository.name }}_${VERSION}_digests.txt"
-          if [ ! -f "$DIGEST_FILE" ]; then
-            echo "::warning::Digest file not found: $DIGEST_FILE"
-            exit 0
-          fi
-
-          # Attest each multi-arch index image (tagged with just version, not version-arch)
-          while IFS= read -r line || [ -n "$line" ]; do
-            [ -z "$line" ] && continue
-            DIGEST=$(echo "$line" | awk '{print $1}')
-            REF=$(echo "$line" | awk '{print $2}')
-
-            # Only attest multi-arch index images (tagged with just version)
-            if [[ "$REF" != *":${VERSION}" ]]; then
-              continue
-            fi
-
-            # Build the digest-pinned reference
-            if [[ "$DIGEST" != sha256:* ]]; then
-              DIGEST="sha256:${DIGEST}"
-            fi
-            IMAGE_BASE="${REF%:*}"
-            URI="${IMAGE_BASE}@${DIGEST}"
-
-            echo "Attesting image: $URI"
-            ./scripts/cosign-retry.sh attest \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --type https://slsa.dev/provenance/v1 \
-              --predicate "${GENERATED_DIR}/predicate.json" \
-              "$URI"
-            echo "✅ Attested $URI"
-          done < "$DIGEST_FILE"
+      - name: Upload image handoff
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gw6-docker-${{ github.run_attempt }}
+          path: _handoff/*
+          if-no-files-found: error
+          retention-days: 7
 
   publish-release-manifest:
     # Release manifest publication: manifest + checksums + S3 upload.

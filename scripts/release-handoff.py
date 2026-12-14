@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Build claims are files only. Verify the complete artifact before materializing it."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tarfile
+import zipfile
+
+MAX_FILE = 4 * 1024**3
+MAX_TOTAL = 8 * 1024**3
+
+
+def digest(stream):
+    result = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        result.update(chunk)
+    return result.hexdigest()
+
+
+def inventory(producer, repo, tag, brew=False, docker=False, lambda_=False):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"v[0-9][A-Za-z0-9.+-]*", tag):
+        raise ValueError("unsafe release identity")
+    prefix = f"{repo}-{tag}"
+    if producer == "binaries":
+        archives = [f"{prefix}-{platform}.{extension}" for platform, extension in (
+            ("darwin-amd64", "zip"), ("darwin-arm64", "zip"),
+            ("linux-amd64", "tar.gz"), ("linux-arm64", "tar.gz"))]
+        return set(archives + [name + ".sbom.json" for name in archives] +
+                   ["release-notes.md"] + ([repo + ".rb"] if brew else []))
+    if producer == "windows":
+        archives = [f"{prefix}-windows-amd64.zip", f"{repo}_{tag}_windows_amd64.msi"]
+        return set(archives + [name + ".sbom.json" for name in archives])
+    if producer == "docker" and (docker or lambda_):
+        return set((["public.oci.tar"] if docker else []) + (["lambda.docker.tar"] if lambda_ else []))
+    raise ValueError("disabled or unknown producer")
+
+
+def safe_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name) or name in (".", ".."):
+        raise ValueError("unsafe handoff name")
+    return name
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def load_json(data):
+    return json.loads(data, object_pairs_hook=unique_object)
+
+
+def verify_sbom(data, archive):
+    document = load_json(data)
+    if not isinstance(document, dict) or not document.get("spdxVersion", "").startswith("SPDX-2."):
+        raise ValueError("SBOM must be an SPDX 2 document")
+    names = [document.get("name", "")] + [item.get("name", "") for item in document.get("packages", [])]
+    if not any(name in (archive, "./" + archive) or name.endswith("/" + archive) for name in names):
+        raise ValueError("SBOM does not name its archive")
+
+
+def image_descriptor(path, public):
+    # Do not extract caller-controlled image tar files. Skopeo consumes verified data.
+    with tarfile.open(path, "r:*") as archive:
+        members = {}
+        total = 0
+        for item in archive:
+            name = item.name.removeprefix("./").rstrip("/")
+            if not name or name.startswith("/") or ".." in name.split("/") or "\\" in name or name in members:
+                raise ValueError("unsafe/duplicate image entry")
+            if not (item.isfile() or item.isdir()) or item.size > MAX_FILE:
+                raise ValueError("non-regular or oversized image entry")
+            total += item.size
+            if total > MAX_TOTAL:
+                raise ValueError("oversized image")
+            members[name] = item
+
+        def read(name, bound=16 * 1024**2):
+            item = members[name]
+            if not item.isfile() or item.size > bound:
+                raise ValueError("invalid image metadata")
+            return archive.extractfile(item).read()
+
+        if public:
+            if load_json(read("oci-layout")) != {"imageLayoutVersion": "1.0.0"}:
+                raise ValueError("invalid OCI layout")
+            root = load_json(read("index.json"))
+            if len(root["manifests"]) != 1:
+                raise ValueError("expected one public index descriptor")
+            selected = root["manifests"][0]
+            platforms = set()
+            attestations = 0
+
+            def descriptor(desc):
+                nonlocal attestations
+                value = desc["digest"]
+                if not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+                    raise ValueError("invalid OCI digest")
+                member = members["blobs/sha256/" + value[7:]]
+                if not member.isfile() or member.size != desc["size"] or digest(archive.extractfile(member)) != value[7:]:
+                    raise ValueError("OCI blob mismatch")
+                media = desc["mediaType"]
+                if media.endswith("image.index.v1+json") or media.endswith("manifest.list.v2+json"):
+                    for child in load_json(read(member.name.removeprefix("./")))["manifests"]:
+                        descriptor(child)
+                elif media.endswith("image.manifest.v1+json") or media.endswith("manifest.v2+json"):
+                    manifest = load_json(read(member.name.removeprefix("./")))
+                    descriptor(manifest["config"])
+                    for layer in manifest["layers"]:
+                        descriptor(layer)
+                    platform = desc.get("platform", {})
+                    pair = (platform.get("os"), platform.get("architecture"))
+                    if pair == ("unknown", "unknown"):
+                        if desc.get("annotations", {}).get("vnd.docker.reference.type") != "attestation-manifest":
+                            raise ValueError("unknown image platform")
+                        attestations += 1
+                    else:
+                        if pair in platforms:
+                            raise ValueError("duplicate image platform")
+                        platforms.add(pair)
+            descriptor(selected)
+            if platforms != {("linux", "amd64"), ("linux", "arm64")} or attestations < 2:
+                raise ValueError("public image requires both platforms and build attestations")
+            return selected["digest"]
+        manifests = load_json(read("manifest.json"))
+        if len(manifests) != 1:
+            raise ValueError("expected one Lambda image")
+        manifest = manifests[0]
+        config = load_json(read(manifest["Config"]))
+        if config["os"] != "linux" or config["architecture"] != "arm64":
+            raise ValueError("Lambda must be linux/arm64")
+        for layer in manifest["Layers"]:
+            if not members[layer].isfile():
+                raise ValueError("invalid Lambda layer")
+        return None
+
+
+def create(args):
+    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+    source, target = Path(args.source), Path(args.target)
+    target.mkdir(exist_ok=False)
+    for name in sorted(expected):
+        origin = source / name
+        if name == "release-notes.md":
+            origin = source / "release-notes.md"
+        elif name == args.repo + ".rb":
+            origin = source / "homebrew" / "Formula" / name
+        if not origin.is_file() or origin.is_symlink():
+            raise ValueError("missing regular build output: " + name)
+        shutil.copyfile(origin, target / name)
+    listing = []
+    for name in sorted(expected):
+        path = target / name
+        with path.open("rb") as stream:
+            listing.append({"name": name, "sha256": digest(stream), "size": path.stat().st_size})
+    raw = json.dumps(listing, sort_keys=True, separators=(",", ":")).encode()
+    (target / "handoff.json").write_bytes(raw)
+    print("handoff_sha256=" + hashlib.sha256(raw).hexdigest())
+
+
+def verify(args):
+    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+    raw_dir, target = Path(args.source), Path(args.target)
+    files = list(raw_dir.iterdir())
+    if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
+        raise ValueError("expected exactly one raw artifact ZIP")
+    with zipfile.ZipFile(files[0]) as archive:
+        entries = {}
+        total = 0
+        for item in archive.infolist():
+            name = safe_name(item.filename)
+            mode = item.external_attr >> 16
+            if name in entries or item.is_dir() or stat.S_IFMT(mode) not in (0, stat.S_IFREG) or item.flag_bits & 1:
+                raise ValueError("duplicate or non-regular artifact entry")
+            total += item.file_size
+            if item.file_size > MAX_FILE or total > MAX_TOTAL:
+                raise ValueError("oversized handoff")
+            entries[name] = item
+        if set(entries) != expected | {"handoff.json"}:
+            raise ValueError("artifact files differ from trusted expected set")
+        if entries["handoff.json"].file_size > 64 * 1024:
+            raise ValueError("oversized handoff list")
+        raw = archive.read("handoff.json")
+        if hashlib.sha256(raw).hexdigest() != args.sha256:
+            raise ValueError("handoff digest mismatch")
+        listing = load_json(raw)
+        if not isinstance(listing, list) or len(listing) != len(expected):
+            raise ValueError("invalid handoff list")
+        seen = set()
+        for item in listing:
+            if not isinstance(item, dict) or set(item) != {"name", "sha256", "size"}:
+                raise ValueError("build claims must contain only name, sha256, size")
+            name = safe_name(item["name"])
+            if name not in expected or name in seen or type(item["size"]) is not int or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
+                raise ValueError("invalid/duplicate handoff claim")
+            seen.add(name)
+            if entries[name].file_size != item["size"]:
+                raise ValueError("handoff size mismatch")
+            with archive.open(name) as stream:
+                if digest(stream) != item["sha256"]:
+                    raise ValueError("handoff file digest mismatch")
+            if name.endswith(".sbom.json"):
+                if item["size"] > 64 * 1024**2:
+                    raise ValueError("oversized SBOM")
+                verify_sbom(archive.read(name), name.removesuffix(".sbom.json"))
+        # Nothing is materialized until the entire ZIP/list has been checked.
+        target.mkdir(exist_ok=False)
+        for name in sorted(expected):
+            with archive.open(name) as source, (target / name).open("xb") as dest:
+                shutil.copyfileobj(source, dest)
+    for name in ("public.oci.tar", "lambda.docker.tar"):
+        if name in expected:
+            image_descriptor(target / name, name == "public.oci.tar")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("create", "verify"))
+    parser.add_argument("--producer", choices=("binaries", "windows", "docker"), required=True)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--sha256")
+    for option in ("brew", "docker", "lambda"):
+        parser.add_argument("--" + option, dest=option + ("_" if option == "lambda" else ""), action="store_true")
+    args = parser.parse_args()
+    try:
+        (create if args.mode == "create" else verify)(args)
+    except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, tarfile.TarError) as error:
+        parser.exit(1, f"handoff refused: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
