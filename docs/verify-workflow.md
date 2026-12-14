@@ -42,6 +42,13 @@ Runs the [baton-regression](https://github.com/ConductorOne/baton-regression) ve
 
 The regression job requires `RELENG_GITHUB_TOKEN` to be passed from the caller workflow to check out the private baton-regression repo.
 
+`setup-go` selects the regression tool's Go version from `baton-regression/go.mod`.
+Only the connector build step sets `GOTOOLCHAIN=auto`, preserving automatic
+toolchain selection when the connector's Go requirement is newer. All other
+regression steps retain setup-go's `local` setting; release builds remain governed
+by the locked toolchain. Test branch adoption with both matching and newer
+connector Go requirements, and retain both regression reports.
+
 ## Inputs
 
 | Parameter | Required | Default | Description |

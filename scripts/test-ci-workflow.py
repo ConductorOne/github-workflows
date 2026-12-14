@@ -64,6 +64,25 @@ class RepositoryCiTest(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"workflow_call"})
         self.assertEqual(set(workflow["jobs"]), {"lint", "test", "docs", "regression"})
 
+    def test_regression_allows_newer_go_only_for_connector_build(self):
+        workflow = load_yaml(".github/workflows/regression.yaml")
+        steps = workflow["jobs"]["verify"]["steps"]
+        setup = next(step for step in steps if step.get("name") == "Set up Go")
+        self.assertEqual(setup["with"]["go-version-file"], "baton-regression/go.mod")
+        overrides = [step for step in steps if "GOTOOLCHAIN" in step.get("env", {})]
+        self.assertEqual(len(overrides), 1)
+        self.assertEqual(overrides[0]["name"], "Build connector")
+        self.assertEqual(overrides[0]["env"]["GOTOOLCHAIN"], "auto")
+        self.assertEqual(overrides[0]["working-directory"], "${{ inputs.connector }}")
+        release = load_yaml(".github/workflows/release.yaml")
+        for job in release["jobs"].values():
+            for step in job.get("steps", []):
+                self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
+        verify = load_yaml(".github/workflows/verify.yaml")
+        for job in verify["jobs"].values():
+            for step in job.get("steps", []):
+                self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
+
     def test_shellcheck_inventory_includes_every_repository_shell_source(self):
         with tempfile.TemporaryDirectory(prefix="ci lint ") as directory:
             directory = Path(directory)

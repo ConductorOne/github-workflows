@@ -7,6 +7,7 @@ An exception hashes the entire parsed run scalar, so edits require fresh review;
 adding a checksum-looking string never automatically approves a download.
 """
 import hashlib
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -26,12 +27,13 @@ COMMENT = re.compile(r"\s+# v[0-9]+\.[0-9]+\.[0-9]+(?::.*|\s.*)?\Z")
 DOWNLOAD = re.compile(
     r"(?<![\w-])(?:curl|wget)(?:\.exe)?\b|"
     r"(?<![\w-])Invoke-WebRequest\b|"
-    r"(?<![\w-])gh(?:\.exe)?\s+release\s+download\b", re.IGNORECASE
+    r"(?<![\w-])gh(?:\.exe)?\b[^\n;&|]*\brelease\b[^\n;&|]*\bdownload\b", re.IGNORECASE
 )
 # Non-installing API read only: captures the existing release's prerelease flag.
 # Reviewed command: release-preflight / Capture GitHub Release pre-release setting.
+# Each entry must record whether it is an API read or a verified tool download.
 # No tool-download exceptions exist. New tools need a digest checked before use.
-API_READS = {
+REVIEWED_DOWNLOADS = {
     (".github/workflows/release.yaml", "release-preflight", "github-release"):
         "23d288bdcc91f357678c0a1855a438cafeb28ae5c12899bed0abe8a49738b074",
 }
@@ -44,9 +46,13 @@ def fields(node):
 
 
 def workflow_files(root):
-    return sorted({path for path in (root / ".github/workflows").glob("*")
-                   if path.suffix in (".yaml", ".yml")} |
-                  set(root.rglob("action.yml")) | set(root.rglob("action.yaml")))
+    candidates = {path for path in (root / ".github/workflows").glob("*")
+                  if path.suffix in (".yaml", ".yml")}
+    for directory, directories, filenames in os.walk(root):
+        directories[:] = [name for name in directories if name not in (".git", "node_modules")]
+        candidates.update(Path(directory) / name for name in filenames
+                          if name in ("action.yml", "action.yaml"))
+    return sorted(candidates)
 
 
 def lint_file(relative, source):
@@ -72,7 +78,7 @@ def lint_file(relative, source):
                 if not isinstance(key, ScalarNode):
                     continue
                 site = location + (key.value,)
-                if key.value == "uses":
+                if key.value.lower() == "uses":
                     if not isinstance(value, ScalarNode):
                         error(value, "uses must be a scalar")
                         continue
@@ -90,12 +96,13 @@ def lint_file(relative, source):
                             value.start_mark.line != value.end_mark.line or
                             not COMMENT.fullmatch(lines[value.end_mark.line][value.end_mark.column:])):
                         error(value, "uses needs a same-line # vN.N.N release comment")
-                elif key.value == "run" and isinstance(value, ScalarNode) and DOWNLOAD.search(value.value):
+                elif (key.value.lower() == "run" and isinstance(value, ScalarNode) and
+                      DOWNLOAD.search(re.sub(r"\\\r?\n", " ", value.value))):
                     job = location[1] if len(location) > 1 and location[0] == "jobs" else "runs"
                     identity = values.get("id", values.get("name"))
                     step = identity.value if isinstance(identity, ScalarNode) else ""
                     digest = hashlib.sha256(value.value.encode()).hexdigest()
-                    if API_READS.get((relative, job, step)) != digest:
+                    if REVIEWED_DOWNLOADS.get((relative, job, step)) != digest:
                         error(value, "unreviewed download: check digest before use; review exact file, step and run content")
                 walk(value, site, ancestors)
         elif isinstance(node, SequenceNode):
@@ -131,6 +138,8 @@ class ActionPinTests(unittest.TestCase):
                 self.assertTrue(self.check_step("- uses: " + ref + " # v1.2.3"))
         self.assertTrue(lint_file(".github/workflows/job.yml",
                                  "jobs:\n  bad:\n    uses: owner/repo/.github/workflows/x.yml@v1 # v1.2.3\n"))
+        self.assertTrue(self.check_step("- Uses: owner/repo@main # v1.2.3"))
+        self.assertEqual(self.check_step("- USES: owner/repo@" + "a" * 40 + " # v1.2.3"), [])
 
     def test_reject_absent_inexact_or_other_line_comment(self):
         for suffix in ("", " # v1", " # owner/repo@v1.2.3", "\n# v1.2.3", " # v1.2.3-rc.1"):
@@ -162,9 +171,12 @@ class ActionPinTests(unittest.TestCase):
     def test_all_covered_download_commands_fail_closed(self):
         for command in ("curl -fsSL https://example.test/tool | sh", "wget https://example.test/tool",
                         "Invoke-WebRequest -Uri https://example.test/tool", "gh release download v1 -R owner/repo",
-                        "& curl.exe https://example.test/tool", "GH release download v1"):
+                        "& curl.exe https://example.test/tool", "GH release download v1",
+                        "gh release -R owner/repo download v1",
+                        "gh release \\\n  download v1",
+                        "gh release \\\n  -R owner/repo download v1"):
             with self.subTest(command=command):
-                self.assertTrue(self.check_step("- run: " + command))
+                self.assertTrue(self.check_step("- run: |\n    " + command.replace("\n", "\n    ")))
 
     def test_download_exception_binds_file_step_and_entire_command(self):
         path = ".github/workflows/release.yaml"
@@ -182,6 +194,13 @@ class ActionPinTests(unittest.TestCase):
             root = Path(directory)
             paths = ("action.yml", "nested/action.yaml", ".github/workflows/test.yml", ".github/workflows/test.yaml")
             for relative in paths:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("runs:\n  steps:\n    - uses: owner/repo@main\n")
+            self.assertEqual({p.relative_to(root).as_posix() for p in workflow_files(root)}, set(paths))
+            self.assertEqual(len(lint_tree(root)), len(paths) * 2)
+            for relative in ("node_modules/package/action.yml", ".git/worktrees/lane/action.yaml",
+                             "tools/node_modules/nested/action.yml"):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("runs:\n  steps:\n    - uses: owner/repo@main\n")

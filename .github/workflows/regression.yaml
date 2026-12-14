@@ -96,6 +96,9 @@ jobs:
 
       - name: Build connector
         working-directory: ${{ inputs.connector }}
+        env:
+          # setup-go v7 exports local; preserve auto-selection for a newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           CONNECTOR_NAME="${{ inputs.connector }}"
           # Handle both "okta" and "baton-okta" formats
