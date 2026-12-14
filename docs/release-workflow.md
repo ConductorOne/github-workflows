@@ -49,7 +49,8 @@ single safe-path predicate; callers retain their existing diagnostics and
 empty-input guards.
 These guarded checks run after the existing pinned checkout rather than adding
 an unpinned fetch or permissions to `validate-inputs`; all builds already depend
-on `determine-workflows-ref`. No job dependencies or permissions change.
+on `determine-workflows-ref`. The four caller-code jobs have only `contents: read`. Their negative OIDC
+probes run before caller checkout; the signing job has a positive control.
 
 ### release-preflight
 
@@ -62,71 +63,76 @@ Runs opted-in source integrity checks against the exact tagged caller source bef
 
 ### goreleaser-binaries (macOS)
 
-Builds and signs binary archives for macOS and Linux:
-
-- Cross-compiles for darwin/linux (amd64/arm64)
-- Apple codesigning via gon (macOS only)
-- Generates SBOMs using Syft
-- Creates SLSA v1 provenance attestations
-- Signs SBOMs as attestation bundles
-- Uploads all artifacts to S3 with no-overwrite writes
-- Writes the Homebrew formula GoReleaser rendered to the `conductorone` tap
-  (`scripts/publish-homebrew-formula.sh`), re-reading and retrying when a
-  concurrent release moved the tap's branch; a formula already at the same
-  content is left alone
-
-**Outputs:** `*.zip` (macOS), `*.tar.gz` (Linux), `*.provenance.sigstore.json`, `*.sbom.sigstore.json`
+Builds the four Darwin/Linux archives and Syft SPDX documents with
+`goreleaser release --clean --skip=publish,sign`. Gon still signs Darwin
+executables before archiving: the four Apple secrets remain an explicit
+exception, not a claim that build jobs have no signing authority at all.
+Module-version verification stays after compilation. GoReleaser renders notes
+and the formula without publishing either.
 
 ### goreleaser-windows (Windows)
 
-Builds Windows zip and MSI installer:
-
-- Native Windows build on Windows runner (not cross-compiled)
-- Produces both `.zip` archive and `.msi` installer
-- MSI built using WiX Toolset with GoReleaser Pro
-- Deterministic UpgradeCode via UUID v5 from repository name
-- Supports custom WXS templates via `msi_wxs_path` input
-- Supports an opt-in caller Bash script via `windows_pre_build_script`
-- Generates SBOMs and SLSA v1 provenance attestations
-- Uploads all artifacts to S3 with no-overwrite writes
-
-**Outputs:** `*.zip`, `*.msi`, `*.provenance.sigstore.json`, `*.sbom.sigstore.json`
-
-**Custom WXS:** For connectors requiring custom MSI behavior (Windows Service, registry keys, etc.), provide a custom WXS template via `msi_wxs_path`. If not provided, uses the default CLI installer template.
-
-**Windows pre-build script:** `windows_pre_build_script` defaults to empty,
-preserving the original rendered GoReleaser config without a hook. When set,
-Windows config generation verifies that the safe repo-relative path exists as a
-file in `_caller`. The config adds a `before.hooks` command, `bash ./<path>`,
-which GoReleaser runs in that same tagged caller checkout after its normal
-clean-tree/tag validation and before compilation. Only the Windows GoReleaser
-step forwards `RELEASE_TAG` from the validated `tag` input to the hook. Hook
-failures fail the release; generated resources remain local to the Windows
-build workspace. The workflow does not run this hook on macOS, Linux, Docker,
-or callers with the default empty input, and does not skip validation, build
-snapshots, retag, or commit generated resources.
+Builds Windows zip and MSI, including the caller's optional
+`windows_pre_build_script` and `msi_wxs_path`, with the same skip flags.
+The GoReleaser Pro licence remains the named exception in this build job;
+it is not a publishing or signing credential. Both artifacts require SPDX
+documents. Windows signing here means neither Sigstore nor Authenticode.
 
 ### goreleaser-docker (Linux)
 
-Builds and publishes container images:
+`goreleaser build` compiles binaries; `scripts/build-release-images.sh`
+assembles files without registry credentials. Public transport is a two-platform
+OCI archive with build SBOM attestations. Lambda transport is a single
+linux/arm64 Docker archive with `baton_lambda_support`, no build provenance or
+SBOM, the existing entrypoint and current version/commit/time labels.
+QEMU image caching is disabled; BuildKit has no imported/exported cache.
 
-- Multi-arch Docker images (amd64/arm64)
-- Pushes a candidate image to ECR Public
-- Promotes the candidate digest to the version tag after preflight
-- Updates `latest` as mutable convenience metadata
-- Attaches provenance attestations to images (OCI referrers)
+### Verified handoffs
 
-**Outputs:** ECR Public images with attached attestations
+Each producer uploads one `gw6-<producer>-<originating-attempt>` artifact for
+seven days and exports only its numeric artifact id and `handoff.json` SHA256.
+The list contains only `name`, `sha256`, and `size` for each file. The signer
+binds distinct ids to the current run/commit, expected producer and an attempt
+no later than its own. Disabled producers cannot supply an id.
 
-### publish-release-manifest
+Downloads skip decompression. `scripts/verify-handoff.sh` rejects unsafe paths,
+duplicates, links, special entries, extra declarations and missing files
+(including omissions from both payload and list), checks every size/digest,
+and requires the exact set derived from trusted repository/tag/inputs.
+It bounds image sizes and checks OCI descriptors, platforms and blobs without
+extracting image tar files. SPDX documents must name their archive. They remain
+**untrusted build claims**, not proof that dependencies are safe.
 
-Finalizes distributable release artifacts:
+### publish-release-manifest (signing and publishing)
 
-- Creates unified checksums file (all platforms)
-- Merges binary, Windows, and image manifests
-- Signs `manifest.json` and checksums with Sigstore
-- Uploads manifest and checksums to S3 with no-overwrite writes
-- Exposes the final manifest to the registry API recording job
+This is the only `contents: write` job. It verifies handoffs, checks out caller
+source **as data**, verifies the source commit, then generates all predicates
+using `cmd/release-provenance` from the pinned workflow tree. It signs archives
+and installers and attests provenance/SPDX before `Publication started`.
+
+After the marker it assumes the existing Lambda role, publishes the Docker
+file to the version tag, returns to the artifacts role and pushes the public
+OCI file with `skopeo --all --preserve-digests`. The pushed public index must
+equal the handed-over index descriptor; both image records use the registry
+digest, not a tar hash. Lambda publication also requires Docker v2 manifest,
+Docker config and gzip layer media types and the original exported config
+digest (binding the built entrypoint, architecture and labels). These are
+structural checks, not proof of a live Lambda invocation.
+Public signing precedes promotion and provenance
+attestation. The job then creates signed unified checksums, generates/merges
+and signs the manifest and uploads the existing S3 filenames and keys.
+
+GitHub publication uses `gh` and the caller job token: four Darwin/Linux
+archives plus a separate unsigned checksums file covering those four only.
+An existing release gains assets; equal assets are skipped and different
+assets fail. New releases use the tag as title, verified notes as a file and
+the prerelease flag captured by `determine-workflows-ref` (absent means false).
+Signed dist checksums also cover the enabled Windows zip/MSI.
+
+The existing Homebrew publisher is the final step, only for `brew: true`.
+`FORMULA_FILE` points directly at verified staging. `RELENG_GITHUB_TOKEN`
+remains the owner's explicit temporary exception; there is no new tap pull
+model or credential in this package.
 
 ### record-registry-api
 
@@ -154,6 +160,52 @@ Post-release validation (non-blocking):
 - Triggers Datadog notification on failure
 
 ## Security Properties
+
+### Job authority and shared state
+
+| Jobs | Explicit grants | Stored-secret exceptions |
+| --- | --- | --- |
+| validate-inputs | contents: read | Only tests whether the Windows licence exists |
+| determine-workflows-ref | contents: read, actions: read | None |
+| release-preflight, goreleaser-binaries, goreleaser-windows, goreleaser-docker | contents: read | Four Apple secrets in binaries; GoReleaser licence in Windows |
+| publish-release-manifest | contents: write, actions: read, id-token: write | Homebrew token, last step only |
+| verify-release, record-registry-api | contents: read, id-token: write | None |
+| notify-release-failure | contents: read, actions: read, checks: read | Datadog key |
+
+`scripts/test-release-isolation.py` enumerates all ten jobs, exact grants and
+secret sets, and rejects caller-code execution in OIDC jobs. It includes a
+negative control per rule. `make test-scripts` also runs the inherited pin lint.
+
+Release reads have no untrusted cross-run write channel:
+
+- Checkouts use the runner-attested workflow SHA and event commit; checkout
+  credentials are not persisted. Local nested actions are the workflow tree's
+  CA guard and locked-tools action. Locked-tools' gon source checkout is pinned;
+  third-party actions and their bundled dependencies are covered by commit pins.
+- Artifact ids are bound to the same run/commit/producer/attempt. Fresh hosted
+  jobs and isolated raw/staging directories have no shared workspace. There is
+  no Actions cache, BuildKit cache import/export or QEMU image cache.
+- QEMU and BuildKit helper images and default base images use the digest pins
+  listed below and in `tools/image-locks.txt`. Caller-provided Dockerfiles remain
+  untrusted build inputs confined to the non-OIDC build job.
+- The Go module proxy/checksum database and upstream locked-tool download URLs
+  are remote read inputs, not caller-writable release storage. Tool hashes are
+  checked before extraction; module downloads use Go checksum validation.
+- Concurrency is `release-${github.repository}-${inputs.tag}`, without
+  cancellation. Different tags can race on public `latest`; the existing
+  promotion command updates it as convenience metadata only. Neither signing
+  nor manifest identity reads `latest`. Candidate tags include run and attempt.
+- S3 release keys and version identity are no-overwrite. GitHub release assets
+  are compared before an existing asset is skipped. Homebrew writes retry a
+  concurrent branch update, using only the verified formula file.
+- Artifacts are readable by repository readers, not run-private. The Lambda
+  archive contains only the compiled connector and public base-image content,
+  no credentials or runtime configuration; its code is already available to
+  these repository readers. Its seven-day downloadability is intentional.
+
+The job token remains available implicitly to actions according to job grants;
+the negative probes prove that caller-code jobs cannot obtain OIDC, not that
+read-only GitHub access is absent. Apple authority is the explicit exception.
 
 ### Pinned Container Images
 
@@ -290,14 +342,19 @@ A `timeout-minutes` kill produces no next-action annotation.
 Every completed download is checked against the locked hash before extraction;
 a checksum mismatch is never retried and must be reported, not re-run.
 
-Signing adds no retries or waits. GoReleaser's cosign and gon hooks run once.
-All signing/attestation commands select token-only Fulcio authentication and the
-GitHub Actions OIDC provider, removing interactive/device-flow fallback without
-changing cosign's own token-transport retries. The existing cosign retry wrapper
-retains its other retries (including the risk of repeating a published
-attestation after a lost response), but stops at the first recognized identity
-token failure. Failure annotations name the next action; re-run only failed
-jobs where advised, not every job.
+Signing adds no retries or waits. Gon hooks run once in the macOS build.
+Every cosign signature/attestation in the signer uses `run-once.sh`,
+`--fulcio-auth-flow=token --oidc-provider=github-actions`; the retry wrapper is
+not used by the release path. Existing AWS role-assumption settings are
+unchanged (including the action's own retries).
+
+Before `Publication started`, re-run **failed jobs only**: successful builds'
+artifact ids remain reusable within retention. After that marker a person
+must inspect Lambda ECR, Public ECR (version, candidate, latest, signatures
+and attestations), S3, GitHub and Homebrew first; never re-sign published
+bytes. The signer rejects a rerun if any earlier attempt passed the marker.
+There is no automatic release rerun. A fresh run is not permission to bypass
+this recovery rule.
 
 Tool-using jobs set `GOTOOLCHAIN=local` at job scope. Caller builds do not override
 `GOFLAGS`, `GOPROXY`, or `GOSUMDB` at workflow/job scope, preserving Go's default
@@ -328,12 +385,12 @@ while `actions/get-baton/get-baton.sh` remains outside this lint's coverage.
 | Action | SHA | Which job | Custody / why retained instead of `run:` |
 | --- | --- | --- | --- |
 | actions/checkout | `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1) | All jobs except notify-release-failure; locked-tools gon checkout | Job-scoped `GITHUB_TOKEN`; `persist-credentials: false`. Retained for authenticated, cross-platform checkout and credential cleanup rather than duplicating that lifecycle in shell. |
-| actions/github-script | `3a2844b7e9c422d3c10d287c895573f7108da1b3` (v9.0.0) | record-registry-api | Job OIDC credentials; masked registry-audience token output. Retained for the Actions OIDC toolkit and output masking rather than reimplementing token exchange in shell. |
-| sigstore/cosign-installer | `881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4) | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Tool bootstrap in OIDC-enabled jobs; no explicit secret input. All five steps explicitly request cosign v2.6.6, not the installer's default v3. Retained for verified cross-platform cosign installation rather than replacing its bootstrap trust checks with a download command. |
+| actions/github-script | `3a2844b7e9c422d3c10d287c895573f7108da1b3` (v9.0.0) | Build probes, signer, record-registry-api | Job OIDC credentials; masked registry-audience token output. Retained for the Actions OIDC toolkit and output masking rather than reimplementing token exchange in shell. |
+| sigstore/cosign-installer | `881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4) | publish-release-manifest, verify-release | Tool bootstrap in OIDC-enabled jobs; no explicit secret input. Both steps explicitly request cosign v2.6.6, not the installer's default v3. Retained for verified cross-platform cosign installation rather than replacing its bootstrap trust checks with a download command. |
 | apple-actions/import-codesign-certs | `288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c` (v7.2.0) | goreleaser-binaries | Step inputs `APPLE_SIGNING_KEY_P12` and `APPLE_SIGNING_KEY_P12_PASSWORD`. The v7 action grants the Apple signing tools access (not arbitrary applications) and deletes its temporary keychain in the post step, after signing. Retained for that setup and cleanup lifecycle, which a single `run:` step would not preserve. |
-| aws-actions/configure-aws-credentials | `45666896f5d8e0f10ae255413f3a4cdd03bdc8f5` (v6.3.1) | goreleaser-binaries, goreleaser-windows, goreleaser-docker, publish-release-manifest, verify-release | Exchanges job OIDC for scoped AWS role credentials. Retained for OIDC role assumption, credential masking and cleanup rather than a shell-owned credential lifecycle. |
-| aws-actions/amazon-ecr-login | `7290e214a610b32bc0eef81748948b6d466a8783` (v2.2.0) | goreleaser-docker, verify-release | Job AWS credentials; registry authentication for publishing or pulling. Retained for registry login and post-job logout rather than leaving shell-created Docker authentication behind. |
-| docker/setup-qemu-action | `99012661954931238ded8c8b007157a8430204e1` (v4.4.0) | goreleaser-docker | Digest-pinned binfmt setup with `cache-image: false` in an OIDC-enabled job; no explicit secret input. Retained for supported-platform discovery and binfmt setup rather than duplicating the action's host integration in shell. |
+| aws-actions/configure-aws-credentials | `45666896f5d8e0f10ae255413f3a4cdd03bdc8f5` (v6.3.1) | publish-release-manifest, verify-release | Exchanges job OIDC for scoped AWS role credentials. Retained for OIDC role assumption, credential masking and cleanup rather than a shell-owned credential lifecycle. |
+| aws-actions/amazon-ecr-login | `7290e214a610b32bc0eef81748948b6d466a8783` (v2.2.0) | publish-release-manifest, verify-release | Job AWS credentials; registry authentication for publishing or pulling. Retained for registry login and post-job logout rather than leaving shell-created Docker authentication behind. |
+| docker/setup-qemu-action | `99012661954931238ded8c8b007157a8430204e1` (v4.4.0) | goreleaser-docker | Digest-pinned binfmt setup with `cache-image: false` in a read-only, non-OIDC build job; no explicit secret input. Retained for supported-platform discovery and binfmt setup rather than duplicating the action's host integration in shell. |
 | masci/datadog | `aadd4fb98a29438db71fae50c698cad8bc782ad3` (v2.0.7) | notify-release-failure | `DATADOG_API_KEY` (Datadog org write key), only step `with: api-key`; non-signing, notification only. Event-only job gated by `if: failure()`: it runs only after a release has already failed, so a notification outage cannot fail a good release. The event step does not use `continue-on-error`; the five-minute job timeout bounds notification work and is a behavioral limit, not action pinning. Retained for the isolated failure-event integration rather than adding API-key handling and event serialization to a shell step. Re-pin review: diff the action's tag-to-SHA source; re-pinning is manual (no Renovate tracking exists for workflow SHAs). |
 
 The [N12 installer smoke recorded in #178](https://github.com/ConductorOne/github-workflows/pull/178)
@@ -357,11 +414,11 @@ a native macOS/Windows execution.
 
 ### Release and Tap Token Boundaries
 
-The binaries job creates the caller repository's GitHub release and uploads its
+The signing job creates the caller repository's GitHub release and uploads its
 archives using `${{ github.token }}`, with `contents: write` granted on that job
-only. The other GoReleaser jobs disable GitHub release publication and retain
-`contents: read`; they also receive the job token rather than an organization-wide
-release token. Existing release metadata reads already use the job token and
+only. Build jobs retain `contents: read` and pass no explicit token to
+GoReleaser. Checkout and github-script use the default read-only job token;
+checkout never persists credentials. Existing release metadata reads already use the job token and
 remain read-only. Top-level workflow permissions stay empty. The job token is
 scoped to the caller repository and expires with the job; `contents: write` is
 not asset-only and can still modify repository contents and tags while valid.
@@ -369,7 +426,7 @@ not asset-only and can still modify repository contents and tags while valid.
 Before rollout, inventory every caller workflow's effective permissions.
 A reusable workflow cannot elevate a read-only caller grant, and the Go caller
 template has no explicit grant, so source alone does not establish fleet
-defaults. Releases GoReleaser creates with the job token do not trigger caller
+defaults. Releases created with the job token do not trigger caller
 `on: release` workflows; inventory callers for such workflows as part of the
 rollout. Callers must permit `contents: write` and `id-token: write` for the
 release call, plus `actions: read` and `checks: read` for existing workflow-run
@@ -514,11 +571,8 @@ All signatures use Sigstore's keyless signing:
 - No long-lived keys to manage or rotate
 - Identity based on GitHub Actions OIDC token
 - Signatures recorded in Rekor transparency log
-- Workflow signing and attestation steps run cosign through
-  `scripts/cosign-retry.sh`: three attempts with a 10 s then 20 s wait
-  (`COSIGN_RETRY_ATTEMPTS`, `COSIGN_RETRY_DELAY`), since the OIDC token
-  endpoint and Fulcio fail transiently under load and a repeated signing
-  call is harmless
+- Signing and attestation run once through `scripts/run-once.sh`; repeating
+  a published signature/attestation is not harmless recovery
 
 Each archive, MSI installer, and the unified checksums file is signed with
 `cosign sign-blob --bundle <file>.sigstore.json --new-bundle-format`. The bundle
@@ -530,12 +584,23 @@ unchanged.
 
 ### Provenance Attestations
 
-Every artifact includes SLSA v1 provenance that links it to:
+#### Build type v2
 
-- Source repository and commit
-- Workflow that built it (pinned SHA)
-- Build environment (runner OS, architecture)
-- Build timestamp
+`cmd/release-provenance` generates all SLSA v1 predicates, including unified
+checksums, before signing. Cosign binds the subject after computing its digest.
+
+| Field | Trusted origin |
+| --- | --- |
+| `buildDefinition.buildType` | This document's `#build-type-v2` URL |
+| `externalParameters` | All fifteen original `inputs`, plus `github.repository` and `github.ref` |
+| Caller resolved dependency | `verify-release-checkout.sh`'s `commit_sha`, never a builder declaration |
+| Workflow resolved dependency / builder id | `job.workflow_sha`; existing builder-id URI shape |
+| `internalParameters.buildJobs` | Workflow constants: producer job id, runner label, `identityToken: false`; checksums list enabled archive producers |
+| `runDetails.metadata.invocationId` | Signing job's run id and attempt |
+
+There is no build-supplied source commit, timestamp, event name or runner OS.
+The SBOM predicate is an untrusted build claim bound to its archive, not an
+independent signer observation.
 
 ### SBOM Attestations
 

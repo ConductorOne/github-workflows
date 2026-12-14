@@ -38,6 +38,14 @@ if [[ "$PUBLIC_IMAGE" == true || "$LAMBDA_IMAGE" == true ]]; then
 fi
 go run ./cmd/merge-manifests --binaries-manifest "$binaries" --windows-manifest "$windows" \
   --images-manifest "$images" > _output/manifest.json
+# Refuse a generator regression: the signed image records must equal the
+# digests measured from the registry immediately after each push/promotion.
+if [[ "$PUBLIC_IMAGE" == true ]]; then
+  jq -e --arg digest "$(cat _output/images/public.digest)" '.images.ecrPublic.digest == $digest' _output/manifest.json > /dev/null
+fi
+if [[ "$LAMBDA_IMAGE" == true ]]; then
+  jq -e --arg digest "$(cat _output/images/lambda.digest)" '.images["lambda-arm64"].digest == $digest' _output/manifest.json > /dev/null
+fi
 bash ./scripts/run-once.sh cosign sign-blob --yes \
   --fulcio-auth-flow=token --oidc-provider=github-actions \
   --output-signature _output/manifest.json.sig --output-certificate _output/manifest.json.cert \

@@ -27,6 +27,11 @@ test-scripts:
 	bash scripts/test-normalize-release-options.sh
 	python3 scripts/test-release-config-templates.py
 	python3 scripts/test-release-tokens.py
+	python3 scripts/test-release-isolation.py
+	python3 scripts/test-release-handoff.py
+	python3 scripts/test-build-release-images.py
+	python3 scripts/test-release-boundary.py
+	python3 scripts/test-release-publication.py
 	python3 scripts/test-release-tag.py
 	python3 scripts/test-check-image-locks.py
 	python3 scripts/test-windows-pre-build-script.py

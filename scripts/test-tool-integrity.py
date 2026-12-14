@@ -791,26 +791,33 @@ exit $LASTEXITCODE
                 })
                 self.assertNotIn("if", bootstrap)
                 self.assertNotIn("continue-on-error", bootstrap)
-                expected_contents = "write" if job_name == "goreleaser-binaries" else "read"
+                expected_contents = "write" if job_name == "publish-release-manifest" else "read"
                 self.assertEqual(job["permissions"]["contents"], expected_contents)
                 checkout_count += 1
-                self.assertEqual(guards, [1])
-                self.assertEqual(steps[1].get("with", {}), {}, "use enforce/true/true/fail defaults")
-                self.assertNotIn("if", steps[1])
-                self.assertNotIn("continue-on-error", steps[1])
+                build_job = job_name in ("release-preflight", "goreleaser-binaries", "goreleaser-windows", "goreleaser-docker")
+                guard_index = 2 if build_job else 1
+                self.assertEqual(guards, [guard_index])
+                self.assertEqual(steps[guard_index].get("with", {}), {}, "use enforce/true/true/fail defaults")
+                self.assertNotIn("if", steps[guard_index])
+                self.assertNotIn("continue-on-error", steps[guard_index])
                 guard_count += 1
-                prefix_length = 2
+                prefix_length = guard_index + 1
                 if expected_tools[job_name]:
-                    self.assertEqual(tools, [2])
-                    self.assertEqual(steps[2]["id"], "tools")
-                    self.assertEqual(steps[2]["with"], {"tools": expected_tools[job_name]})
-                    self.assertNotIn("continue-on-error", steps[2])
+                    self.assertEqual(len(tools), 1)
+                    tool_index = tools[0]
+                    self.assertGreater(tool_index, guard_index)
+                    if job_name != "publish-release-manifest":
+                        self.assertEqual(tool_index, guard_index + 1)
+                        prefix_length = tool_index + 1
+                    # Signer first verifies handoffs and checks out caller source as data.
+                    self.assertEqual(steps[tool_index]["id"], "tools")
+                    self.assertEqual(steps[tool_index]["with"], {"tools": expected_tools[job_name]})
+                    self.assertNotIn("continue-on-error", steps[tool_index])
                     self.assertEqual(job["env"]["GOTOOLCHAIN"], "local")
                     if job_name == "release-preflight":
-                        self.assertEqual(steps[2]["if"], "inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true")
+                        self.assertEqual(steps[tool_index]["if"], "inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true")
                     else:
-                        self.assertNotIn("if", steps[2])
-                    prefix_length = 3
+                        self.assertNotIn("if", steps[tool_index])
                     tool_count += 1
                 else:
                     self.assertEqual(tools, [])
@@ -820,8 +827,9 @@ exit $LASTEXITCODE
                 verifications = [index for index, step in enumerate(steps)
                                  if "verify-release-checkout.sh" in step.get("run", "")]
                 credentials = [index for index, step in enumerate(steps)
-                               if "secrets." in str(step) or "github.token" in str(step) or "core.getIDToken" in str(step)
-                               or "configure-aws-credentials@" in step.get("uses", "")]
+                               if step.get("name") != "Assert no signing identity" and (
+                                   "secrets." in str(step) or "github.token" in str(step) or "core.getIDToken" in str(step)
+                                   or "configure-aws-credentials@" in step.get("uses", ""))]
                 self.assertTrue(all(index >= prefix_length for index in caller_checkouts))
                 if verifications:
                     self.assertLess(max(checkouts), min(verifications))
@@ -850,7 +858,7 @@ exit $LASTEXITCODE
                     self.assertEqual(gate["run"],
                                      "bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module " + modules)
                     if job_name == "release-preflight":
-                        self.assertEqual(gate["if"], steps[2]["if"])
+                        self.assertEqual(gate["if"], steps[tool_index]["if"])
                     gate_count += 1
                 for step in steps:
                     self.assertNotEqual(step.get("with", {}).get("repository"), "ConductorOne/gon")

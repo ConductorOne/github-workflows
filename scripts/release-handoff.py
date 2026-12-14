@@ -64,6 +64,9 @@ def verify_sbom(data, archive):
     if not isinstance(document, dict) or not document.get("spdxVersion", "").startswith("SPDX-2."):
         raise ValueError("SBOM must be an SPDX 2 document")
     names = [document.get("name", "")] + [item.get("name", "") for item in document.get("packages", [])]
+    # Syft's native Windows installer source name includes backslash-separated
+    # directories. These are document strings only, never filesystem paths.
+    names = [name.replace("\\", "/") for name in names if isinstance(name, str)]
     if not any(name in (archive, "./" + archive) or name.endswith("/" + archive) for name in names):
         raise ValueError("SBOM does not name its archive")
 
@@ -151,7 +154,9 @@ def create(args):
     for name in sorted(expected):
         origin = source / name
         if name == "release-notes.md":
-            origin = source / "release-notes.md"
+            # GoReleaser v2.13.3's changelog pipe writes CHANGELOG.md even when
+            # publication is skipped. The handoff uses one platform-neutral name.
+            origin = source / "CHANGELOG.md"
         elif name == args.repo + ".rb":
             origin = source / "homebrew" / "Formula" / name
         if not origin.is_file() or origin.is_symlink():

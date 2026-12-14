@@ -16,8 +16,26 @@ if [[ "$kind" == lambda ]]; then
     --digestfile _output/images/lambda.digest \
     "docker-archive:$VERIFIED_ROOT/docker/lambda.docker.tar" "docker://$ref"
   pushed="$(cat _output/images/lambda.digest)"
-  registry="$(skopeo inspect --authfile "$HOME/.docker/config.json" --raw "docker://$ref" | sha256sum | cut -d' ' -f1)"
+  skopeo inspect --authfile "$HOME/.docker/config.json" --raw "docker://$ref" > _output/images/lambda.registry-manifest.json
+  registry="$(sha256sum _output/images/lambda.registry-manifest.json | cut -d' ' -f1)"
   [[ "$pushed" == "sha256:$registry" ]]
+  config_digest="$(python3 - "$VERIFIED_ROOT/docker/lambda.docker.tar" <<'PY'
+import hashlib, json, sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    manifest = json.load(archive.extractfile("manifest.json"))[0]
+    print("sha256:" + hashlib.sha256(archive.extractfile(manifest["Config"]).read()).hexdigest())
+PY
+)"
+  jq -e --arg config "$config_digest" '
+    .schemaVersion == 2 and
+    .mediaType == "application/vnd.docker.distribution.manifest.v2+json" and
+    .config.mediaType == "application/vnd.docker.container.image.v1+json" and
+    .config.digest == $config and
+    (.layers | length > 0) and
+    all(.layers[]; .mediaType == "application/vnd.docker.image.rootfs.diff.tar.gzip")
+  ' _output/images/lambda.registry-manifest.json > /dev/null
+  # Structural evidence only: the driver's live Lambda execution still gates merge.
+  jq -c '{mediaType, configMediaType: .config.mediaType, layerMediaTypes: [.layers[].mediaType], configDigest: .config.digest}' _output/images/lambda.registry-manifest.json
   printf '%s  %s\n' "$pushed" "$ref" > "_output/images/${REPO_NAME}_${version}_lambda_digests.txt"
 elif [[ "$kind" == public ]]; then
   ref="public.ecr.aws/conductorone/$REPO_NAME:$CANDIDATE_TAG"

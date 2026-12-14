@@ -4,7 +4,10 @@ set -euo pipefail
 : "${REPO_NAME:?}" "${RELEASE_TAG:?}" "${PUBLIC_IMAGE:?}" "${LAMBDA_IMAGE:?}"
 workflows="$(cd "$(dirname "$0")/.." && pwd)"
 caller="$(pwd)"
-mkdir -p "$caller/image-handoff"
+# Keep transport files outside the source tree. The second GoReleaser build
+# must still validate a clean checkout after the first image export.
+handoff="$caller/../_image-handoff"
+mkdir -p "$handoff"
 commit="$(git rev-parse HEAD)"
 created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 version="${RELEASE_TAG#v}"
@@ -35,7 +38,7 @@ if [[ "$PUBLIC_IMAGE" == true ]]; then
   docker buildx build --platform linux/amd64,linux/arm64 \
     "${labels[@]}" --label 'org.opencontainers.image.description=ConductorOne Baton connector' \
     --attest=type=sbom --file "$workflows/_generated/Dockerfile" \
-    --output "type=oci,dest=$caller/image-handoff/public.oci.tar" "$context"
+    --output "type=oci,dest=$handoff/public.oci.tar" "$context"
   rm -rf "$context"
 fi
 if [[ "$LAMBDA_IMAGE" == true ]]; then
@@ -47,6 +50,6 @@ if [[ "$LAMBDA_IMAGE" == true ]]; then
   docker buildx build --platform linux/arm64 "${labels[@]}" \
     --label "org.opencontainers.image.description=$REPO_NAME" \
     --provenance=false --sbom=false --file "$workflows/_generated/Dockerfile.lambda" \
-    --output "type=docker,dest=$caller/image-handoff/lambda.docker.tar" "$context"
+    --output "type=docker,dest=$handoff/lambda.docker.tar" "$context"
   rm -rf "$context"
 fi

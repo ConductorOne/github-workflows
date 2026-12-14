@@ -33,15 +33,14 @@ def verify_forwarding() -> None:
     assert step_field("Generate configs for Windows", "env.WINDOWS_PRE_BUILD_SCRIPT") == "${{ inputs.windows_pre_build_script }}"
     assert step_field("Run GoReleaser for Windows", "env.RELEASE_TAG") == "${{ inputs.tag }}"
     assert step_field("Run GoReleaser for Windows", '"working-directory"') == "_caller"
-    assert step_field("Run GoReleaser for Windows", "run") == "goreleaser release --clean --skip=publish --config ../_workflows/_generated/.goreleaser.windows.yaml"
+    assert step_field("Run GoReleaser for Windows", "run") == "goreleaser release --clean --skip=publish,sign --config ../_workflows/_generated/.goreleaser.windows.yaml"
     # No pre-build opt-in or RELEASE_TAG forwarding on the other GoReleaser invocations.
     for job, name in (
         ("goreleaser-binaries", "Run GoReleaser"),
-        ("goreleaser-docker", "Run GoReleaser for Docker OCI"),
-        ("goreleaser-docker", "Run GoReleaser for Lambda"),
     ):
         assert query(f'.jobs."{job}".steps[] | select(.name == "{name}").env.RELEASE_TAG') == "null"
         assert query(f'.jobs."{job}".steps[] | select(.name == "{name}").env.WINDOWS_PRE_BUILD_SCRIPT') == "null"
+    assert query('.jobs."goreleaser-docker".steps[] | select(.name == "Build image files without publishing").env.WINDOWS_PRE_BUILD_SCRIPT') == "null"
 
 
 def verify_rendering() -> None:

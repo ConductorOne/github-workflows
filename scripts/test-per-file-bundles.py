@@ -79,23 +79,34 @@ def main() -> None:
     test_workflow_ref_gate()
     with tempfile.TemporaryDirectory(prefix="per-file-bundles-") as temporary:
         work = Path(temporary)
-        output = work / "_workflows/_output"
-        output.mkdir(parents=True)
-        (work / "_workflows/scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
-        caller = work / "_caller"
-        caller.mkdir()
-        dist = work / "dist"
-        dist.mkdir()
+        workflows = work / "_workflows"
+        workflows.mkdir()
+        for name in ("scripts", "cmd", "pb", "go.mod", "go.sum"):
+            (workflows / name).symlink_to(ROOT / name, target_is_directory=(ROOT / name).is_dir())
+        output = workflows / "_output"
+        verified = work / "verified"
+        dist = verified / "binaries"
+        windows_dist = verified / "windows"
+        dist.mkdir(parents=True)
+        windows_dist.mkdir()
         uploaded = work / "uploaded"
         uploaded.mkdir()
-        windows_dist = work / "windows-dist"
-        windows_dist.mkdir()
         bin_dir = work / "bin"
         bin_dir.mkdir()
+        inputs = {"tag": "v1.2.3", "release_storage_name": "", "go_main_package": "", "brew_tap": "homebrew-baton",
+                  "go_source_hygiene": False, "go_vulnerability_scan": False, "verify_module_version": False,
+                  "lambda": False, "docker": False, "dockerfile_template": "", "docker_extra_files": "",
+                  "msi": True, "msi_wxs_path": "", "windows_pre_build_script": "", "brew": False}
         env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                "FIXTURE_UPLOADS": str(uploaded), "FIXTURE_COSIGN_LOG": str(work / "cosign.jsonl"),
-               "BUCKET": "fixture", "DIRECTORY": "releases/ConductorOne/example/v1.2.3",
-               "REPO_NAME": "example", "VERSION": "v1.2.3", "GITHUB_OUTPUT": str(work / "outputs")}
+               "S3_BUCKET": "fixture", "S3_DIRECTORY": "releases/ConductorOne/example/v1.2.3",
+               "REPO_NAME": "example", "REPO_OWNER": "ConductorOne", "RELEASE_TAG": "v1.2.3",
+               "GITHUB_OUTPUT": str(work / "outputs"), "VERIFIED_ROOT": str(verified),
+               "RELEASE_INPUTS": json.dumps(inputs), "VERIFIED_COMMIT": "a" * 40, "WORKFLOW_COMMIT": "b" * 40,
+               "GITHUB_REPOSITORY": "ConductorOne/example", "GITHUB_REF": "refs/tags/v1.2.3",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "MSI_ENABLED": "true",
+               "PUBLIC_IMAGE": "true", "LAMBDA_IMAGE": "true", "CDN_BASE_URL": "https://dist.conductorone.com",
+               "RELEASED_AT": "2026-12-14T18:00:00Z"}
         (bin_dir / "cosign").write_text('''#!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -103,7 +114,11 @@ with open(os.environ["FIXTURE_COSIGN_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 if args[0].startswith("verify"):
     assert args[args.index("--certificate-github-workflow-repository") + 1] == "ConductorOne/example"
-    assert pathlib.Path(args[args.index("--certificate-github-workflow-repository") - 1]).is_file()
+    subject = args[args.index("--certificate-github-workflow-repository") - 1]
+    if args[0] == "verify-attestation":
+        assert subject == "public.ecr.aws/conductorone/example@sha256:" + "c" * 64
+    else:
+        assert pathlib.Path(subject).is_file()
 else:
     options = {}
     for i, arg in enumerate(args):
@@ -144,75 +159,44 @@ if "-o" in args:
         for executable in bin_dir.iterdir():
             executable.chmod(0o755)
 
-        files = ["example-v1.2.3-linux-amd64.tar.gz", "example-v1.2.3-darwin-arm64.zip",
+
+        files = ["example-v1.2.3-linux-amd64.tar.gz", "example-v1.2.3-linux-arm64.tar.gz",
+                 "example-v1.2.3-darwin-amd64.zip", "example-v1.2.3-darwin-arm64.zip",
                  "example-v1.2.3-windows-amd64.zip", "example_v1.2.3_windows_amd64.msi"]
         for name in files:
             artifact_dir = windows_dist if "windows" in name else dist
             (artifact_dir / name).write_bytes(b"release fixture\n")
-            for suffix in (".provenance.sigstore.json", ".sbom.sigstore.json"):
-                (artifact_dir / (name + suffix)).write_text("{}\n")
-
-        # Execute each configured sign-blob command, with the same per-artifact
-        # environment expansion used by GoReleaser. Its output registration must
-        # name the bundle, not a nonexistent default .sig file.
-        for template, names in (("binaries", files[:2]), ("windows", files[2:])):
-            artifact_dir = dist if template == "binaries" else windows_dist
-            text = (ROOT / f"templates/.goreleaser-{template}-template.yaml.tmpl").read_text()
-            values = {"REPO_NAME": "example", "GO_MAIN_PACKAGE": "./cmd/example", "BREW_TAP": "homebrew-baton",
-                      "GITHUB_RELEASE_PRERELEASE": "false", "WXS_PATH": "app.wxs", "WINDOWS_BEFORE_HOOKS_BLOCK": ""}
-            text = re.sub(r"\$\{(\w+)\}", lambda match: values[match[1]], text)
-            rendered = work / f"{template}.yaml"
-            rendered.write_text(text)
-            signs = query(".signs", rendered)
-            assert len(signs) == (1 if template == "binaries" else 2)
-            for name in names:
-                config = signs[-1] if name.endswith(".msi") else signs[0]
-                assert "certificate" not in config
-                assert config["signature"] == "{{ .Env.artifact }}.sigstore.json"
-                replacements = {"{{ .Env.artifact }}": str(artifact_dir / name),
-                                "{{ .Env.signature }}": str(artifact_dir / (name + ".sigstore.json"))}
-                args = [replacements.get(arg, arg) for arg in config["args"]]
-                args = [arg.replace("{{ .Env.signature }}", replacements["{{ .Env.signature }}"]) for arg in args]
-                run([config["cmd"], *args], cwd=caller, env=env)
-                assert (artifact_dir / (name + ".sigstore.json")).is_file()
-
+            (artifact_dir / (name + ".sbom.json")).write_text(json.dumps({"spdxVersion": "SPDX-2.3", "name": name}))
+        run(["bash", str(ROOT / "scripts/sign-release-files.sh")], cwd=workflows, env=env)
+        for name in files:
+            artifact_dir = windows_dist if "windows" in name else dist
+            for suffix in (".sigstore.json", ".provenance.sigstore.json", ".sbom.sigstore.json"):
+                assert (artifact_dir / (name + suffix)).is_file()
+        image_dir = output / "images"
+        image_dir.mkdir()
+        public_digest, lambda_digest = "sha256:" + "c" * 64, "sha256:" + "d" * 64
+        (image_dir / "public.digest").write_text(public_digest)
+        (image_dir / "lambda.digest").write_text(lambda_digest)
+        (image_dir / "example_1.2.3_digests.txt").write_text(public_digest + "  public.ecr.aws/conductorone/example:1.2.3\n")
+        (image_dir / "example_1.2.3_lambda_digests.txt").write_text(lambda_digest + "  168442440833.dkr.ecr.us-west-2.amazonaws.com/example:1.2.3-arm64\n")
+        run(["bash", str(ROOT / "scripts/finalize-release.sh")], cwd=workflows, env=env)
         checksums = "example_1.2.3_checksums.txt"
-        hashes = "".join(f"{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}\n" for name in files[:2])
-        (dist / checksums).write_text(hashes)
-        manifest = json.loads(run(["go", "run", "./cmd/generate-manifest", "-asset-dir", str(dist),
-            "-repo-name", "example", "-org-name", "ConductorOne", "-tag", "v1.2.3", "-base-url", BASE], cwd=ROOT, env=env))
-        windows = json.loads(run(["go", "run", "./cmd/generate-windows-manifest", "-dist-dir", str(windows_dist),
-            "-cdn-base-url", "https://dist.conductorone.com", "-s3-directory", env["DIRECTORY"]], cwd=ROOT, env=env))
-        assert set(windows) == {"windows-amd64", "windows-amd64-msi"}
-        manifest["assets"].update(windows)
-        assert len(manifest["assets"]) == 5
-        for asset in manifest["assets"].values():
-            assert asset["signatureHref"] == asset["href"] + ".sigstore.json"
-            assert not asset.get("certificateHref")
-        env.update(BINARIES_CHECKSUMS=hashes, WINDOWS_MANIFEST=json.dumps(windows))
-
-        def run_step(name: str) -> None:
-            script = step(name)["run"]
-            replacements = {"github.repository": "ConductorOne/example", "github.run_id": "123",
-                "needs.determine-workflows-ref.outputs.ref": "fixture-workflow-sha",
-                "env.S3_BUCKET": env["BUCKET"], "env.CDN_BASE_URL": "https://dist.conductorone.com",
-                "needs.goreleaser-binaries.outputs.s3_directory": env["DIRECTORY"]}
-            script = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda match: replacements[match[1]], script)
-            run(["bash", "-c", script], cwd=output, env=env)
-
-        (output / "manifest.json").write_text(json.dumps(manifest))
-        run_step("Create unified checksums file")
-        run_step("Update manifest checksums hash")
-        run_step("Sign final manifest.json")
-        for artifact_dir in (dist, windows_dist):
-            run(["bash", str(ROOT / "scripts/upload-release-artifacts.sh"), "--bucket", "fixture",
-                 "--directory", env["DIRECTORY"], "--base-dir", str(artifact_dir)], cwd=work, env=env)
-        run_step("Upload checksums to S3")
-        run_step("Upload manifest.json to S3")
-
+        actual = (output / checksums).read_text().splitlines()
+        assert len(actual) == 6
+        for name in files:
+            artifact_dir = windows_dist if "windows" in name else dist
+            assert f"{hashlib.sha256((artifact_dir / name).read_bytes()).hexdigest()}  {name}" in actual
+        calls = [json.loads(line) for line in (work / "cosign.jsonl").read_text().splitlines()]
+        assert len(calls) == 21  # three per archive/installer, checksums signature+provenance, manifest
+        for args in calls:
+            assert args.count("--fulcio-auth-flow=token") == 1
+            assert args.count("--oidc-provider=github-actions") == 1
         # Check declared URLs against the actual uploaded bytes, not just a list
         # of glob patterns. Checksums originate in the final output directory.
         final = json.loads((output / "manifest.json").read_text())
+        assert final["images"]["ecrPublic"]["digest"] == public_digest
+        assert final["images"]["lambda-arm64"]["digest"] == lambda_digest
+        assert final["images"]["lambda-arm64"]["uri"] == "168442440833.dkr.ecr.us-west-2.amazonaws.com/example@" + lambda_digest
         def check_urls(value: object) -> None:
             if isinstance(value, dict):
                 for key, child in value.items():
@@ -224,9 +208,9 @@ if "-o" in args:
                 for child in value:
                     check_urls(child)
         check_urls(final)
-        release_files = list((uploaded / env["DIRECTORY"]).iterdir())
+        release_files = list((uploaded / env["S3_DIRECTORY"]).iterdir())
         assert {path.name for path in release_files if path.suffix in (".sig", ".cert")} == {"manifest.json.sig", "manifest.json.cert"}
-        assert (uploaded / env["DIRECTORY"] / checksums).read_bytes() == (output / checksums).read_bytes()
+        assert (uploaded / env["S3_DIRECTORY"] / checksums).read_bytes() == (output / checksums).read_bytes()
         run(["bash", str(ROOT / "scripts/validate-release-artifacts.sh"), "ConductorOne/example", "v1.2.3"], cwd=work,
             env={**env, "EXPECTED_REPOSITORY": "ConductorOne/example", "COSIGN_VERIFY_ATTEMPTS": "1"})
         verification = query('.jobs."verify-release".steps[] | select(.name == "Validate release artifacts")')

@@ -548,12 +548,12 @@ jobs:
           BREW_ENABLED: ${{ inputs.brew }}
         run: |
           set -euo pipefail
-          options=()
+          # Keep this array nonempty: macOS Bash 3.2 treats an empty array as
+          # unset under nounset, including a quoted ${options[@]} expansion.
+          options=(--producer binaries --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist --target _handoff)
           if [ "$BREW_ENABLED" = true ]; then options+=(--brew); fi
           # GoReleaser's notes are data; they are not placed in an environment file.
-          python3 _workflows/scripts/release-handoff.py create --producer binaries \
-            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist \
-            --target _handoff "${options[@]}" >> "$GITHUB_OUTPUT"
+          python3 _workflows/scripts/release-handoff.py create "${options[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Upload binary handoff
         id: upload
@@ -855,7 +855,7 @@ jobs:
           if [ "$PUBLIC_IMAGE" = true ]; then options+=(--docker); fi
           if [ "$LAMBDA_IMAGE" = true ]; then options+=(--lambda); fi
           python3 _workflows/scripts/release-handoff.py create --producer docker \
-            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/image-handoff \
+            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _image-handoff \
             --target _handoff "${options[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Upload image handoff
@@ -1006,14 +1006,6 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: bash _workflows/scripts/verify-release-checkout.sh _caller
 
-      - name: Assert signing identity is available
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) throw new Error('Missing signing identity provider')
-            const token = await core.getIDToken('gw6-isolation-probe')
-            core.setSecret(token)
-            if (!token) throw new Error('Empty signing identity')
 
       - name: Install locked release tools
         id: tools
@@ -1034,6 +1026,14 @@ jobs:
         with:
           cosign-release: v2.6.6
 
+      - name: Assert signing identity is available
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) throw new Error('Missing signing identity provider')
+            const token = await core.getIDToken('gw6-isolation-probe')
+            core.setSecret(token)
+            if (!token) throw new Error('Empty signing identity')
       - name: Derive AWS role names
         id: role-names
         working-directory: _workflows
@@ -1082,6 +1082,7 @@ jobs:
         run: bash ./scripts/push-release-image.sh lambda
 
       - name: Configure Public ECR AWS credentials via OIDC
+        if: inputs.docker == true
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
