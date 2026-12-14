@@ -143,7 +143,7 @@ runs:
     run: python3 ${{ github.action_path }}/scripts/review-reset.py prepare
   - name: Run Claude PR Review
     id: claude_review
-    uses: anthropics/claude-code-action@9171db3e57d6a3140a37ddc2ba92788584e0ead6  # v1.0.234: Claude Code 2.1.282
+    uses: anthropics/claude-code-action@9171db3e57d6a3140a37ddc2ba92788584e0ead6 # v1.0.234: Claude Code 2.1.282
     env:
       # This is a one-shot SDK turn: required audit agents must return before
       # the parent finishes, rather than wait for a later background wakeup.
@@ -212,7 +212,7 @@ runs:
     id: reset-upload
     if: steps.reset-proof.outcome == 'success'
     continue-on-error: true
-    uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
     with:
       name: ${{ steps.reset-prepare.outputs.artifact_name }}
       path: ${{ runner.temp }}/pr-review-reset-${{ steps.summary-transport.outputs.comment_id }}.json
@@ -258,7 +258,7 @@ runs:
     run: python3 ${{ github.action_path }}/scripts/publish-review-report.py
   - name: Upload review context artifacts
     if: always()
-    uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
     with:
       name: pr-review-context
       path: |

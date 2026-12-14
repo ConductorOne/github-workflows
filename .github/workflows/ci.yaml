@@ -6,10 +6,8 @@ name: Repository CI
 on:
   pull_request:
     paths:
-      - .github/workflows/ci.yaml
-      - .github/workflows/verify.yaml
-      - .github/workflows/release.yaml
-      - .github/workflows/test-release-tag.yaml
+      - .github/workflows/**
+      - '**/action.y*ml'
       - .github/actions/**
       - .gitattributes
       - actions/**
@@ -23,10 +21,8 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/workflows/ci.yaml
-      - .github/workflows/verify.yaml
-      - .github/workflows/release.yaml
-      - .github/workflows/test-release-tag.yaml
+      - .github/workflows/**
+      - '**/action.y*ml'
       - .github/actions/**
       - .gitattributes
       - actions/**
@@ -49,11 +45,11 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -67,7 +63,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The tests need kislyuk's Python/jq yq, not the runner's mikefarah yq.
@@ -83,7 +79,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install ShellCheck from Ubuntu apt
@@ -100,7 +96,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check native test runtimes

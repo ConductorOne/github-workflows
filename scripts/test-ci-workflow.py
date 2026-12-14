@@ -20,8 +20,8 @@ class RepositoryCiTest(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"pull_request", "push"})
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
         expected_paths = {"cmd/**", ".github/actions/**", "actions/**", "scripts/**", "tools/**",
-                          "go.*", "renovate.json", "templates/**", ".github/workflows/ci.yaml",
-                          ".github/workflows/verify.yaml", ".github/workflows/release.yaml", "Makefile", ".gitattributes"}
+                          "go.*", "renovate.json", "templates/**", ".github/workflows/**",
+                          "**/action.y*ml", "Makefile", ".gitattributes"}
         pull_paths = set(workflow["on"]["pull_request"]["paths"])
         self.assertTrue(expected_paths <= pull_paths)
         self.assertEqual(pull_paths, set(workflow["on"]["push"]["paths"]))
@@ -40,7 +40,8 @@ class RepositoryCiTest(unittest.TestCase):
                         self.assertFalse(step["with"]["persist-credentials"])
         runs = [step.get("run", "") for step in workflow["jobs"]["shell-tests"]["steps"]]
         self.assertEqual(runs.count("make test-scripts"), 1)
-        for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py", "test-check-image-locks.py"):
+        for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py",
+                     "test-check-image-locks.py", "test-action-pins.py"):
             self.assertIn(test, (ROOT / "Makefile").read_text())
             self.assertFalse(any(test in run for run in runs), "make target must not be duplicated inline")
         review = load_yaml(".github/workflows/general-pr-review.yaml")
