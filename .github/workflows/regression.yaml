@@ -112,6 +112,9 @@ jobs:
       - name: Run verification
         id: verify
         working-directory: baton-regression
+        env:
+          # setup-go v7 exports local; verification loads/builds the potentially newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           set +e
 
@@ -159,6 +162,9 @@ jobs:
         id: nilcheck
         if: ${{ !inputs.skip-nilcheck }}
         working-directory: baton-regression
+        env:
+          # setup-go v7 exports local; nil analysis may load the newer connector module.
+          GOTOOLCHAIN: auto
         run: |
           set +e
 

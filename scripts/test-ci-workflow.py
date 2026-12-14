@@ -64,22 +64,26 @@ class RepositoryCiTest(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"workflow_call"})
         self.assertEqual(set(workflow["jobs"]), {"lint", "test", "docs", "regression"})
 
-    def test_regression_allows_newer_go_only_for_connector_build(self):
+    def test_regression_allows_newer_go_only_for_connector_operations(self):
         workflow = load_yaml(".github/workflows/regression.yaml")
         steps = workflow["jobs"]["verify"]["steps"]
         setup = next(step for step in steps if step.get("name") == "Set up Go")
         self.assertEqual(setup["with"]["go-version-file"], "baton-regression/go.mod")
         overrides = [step for step in steps if "GOTOOLCHAIN" in step.get("env", {})]
-        self.assertEqual(len(overrides), 1)
-        self.assertEqual(overrides[0]["name"], "Build connector")
-        self.assertEqual(overrides[0]["env"]["GOTOOLCHAIN"], "auto")
+        self.assertEqual(len(overrides), 3)
+        self.assertEqual({step["name"] for step in overrides},
+                         {"Build connector", "Run verification", "Run nil pointer analysis"})
+        for step in overrides:
+            self.assertEqual(step["env"]["GOTOOLCHAIN"], "auto")
         self.assertEqual(overrides[0]["working-directory"], "${{ inputs.connector }}")
         release = load_yaml(".github/workflows/release.yaml")
         for job in release["jobs"].values():
+            self.assertNotEqual(job.get("env", {}).get("GOTOOLCHAIN"), "auto")
             for step in job.get("steps", []):
                 self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
         verify = load_yaml(".github/workflows/verify.yaml")
         for job in verify["jobs"].values():
+            self.assertNotEqual(job.get("env", {}).get("GOTOOLCHAIN"), "auto")
             for step in job.get("steps", []):
                 self.assertNotEqual(step.get("env", {}).get("GOTOOLCHAIN"), "auto")
 
