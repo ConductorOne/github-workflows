@@ -138,47 +138,122 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.invoke(args, files, listing)
 
-    def test_image_descriptors_platforms_and_digest_binding(self):
+    def public_image_fixture(self, mutate=None, tamper=False):
         import tarfile
-        def blob(value):
+        blobs = {}
+        manifest_type = "application/vnd.oci.image.manifest.v1+json"
+
+        def blob(value, media):
             raw = json.dumps(value).encode()
             hash_ = hashlib.sha256(raw).hexdigest()
             blobs["blobs/sha256/" + hash_] = raw
-            return {"digest": "sha256:" + hash_, "size": len(raw)}
-        def image(platform):
-            config = blob({"architecture": platform, "os": "linux"})
-            config["mediaType"] = "application/vnd.oci.image.config.v1+json"
-            layer = blob({"sbom": "untrusted build claim"})
-            layer["mediaType"] = "application/vnd.oci.image.layer.v1.tar"
-            result = blob({"schemaVersion": 2, "config": config, "layers": [layer]})
-            result["mediaType"] = "application/vnd.oci.image.manifest.v1+json"
-            result["platform"] = {"os": "linux", "architecture": platform}
-            return result
-        blobs = {}
-        manifests = [image("amd64"), image("arm64")]
+            return {"digest": "sha256:" + hash_, "size": len(raw), "mediaType": media}
+
+        images = []
         for architecture in ("amd64", "arm64"):
-            claim = image("claim-" + architecture)
-            claim["platform"] = {"os": "unknown", "architecture": "unknown"}
-            claim["annotations"] = {"vnd.docker.reference.type": "attestation-manifest"}
-            manifests.append(claim)
-        selected = blob({"schemaVersion": 2, "manifests": manifests})
-        selected["mediaType"] = "application/vnd.oci.image.index.v1+json"
+            config = blob({"architecture": architecture, "os": "linux"}, "application/vnd.oci.image.config.v1+json")
+            layer = blob({"files": architecture}, "application/vnd.oci.image.layer.v1.tar")
+            desc = blob({"schemaVersion": 2, "config": config, "layers": [layer]}, manifest_type)
+            desc["platform"] = {"os": "linux", "architecture": architecture}
+            images.append(desc)
+        claims = []
+        for platform in range(2):
+            layers = []
+            for predicate_type, predicate in (
+                ("https://spdx.dev/Document", {"spdxVersion": "SPDX-2.3", "packages": []}),
+                ("https://slsa.dev/provenance/v1", {"buildDefinition": {}, "runDetails": {}}),
+            ):
+                layers.append({
+                    "mediaType": "application/vnd.in-toto+json",
+                    "annotations": {"in-toto.io/predicate-type": predicate_type},
+                    "statement": {"_type": "https://in-toto.io/Statement/v1", "predicateType": predicate_type,
+                                  "subject": [], "predicate": predicate},
+                })
+            claims.append({"reference": platform, "subject": platform, "layers": layers})
+        if mutate:
+            mutate(claims)
+        manifests = list(images)
+        for claim in claims:
+            layers = []
+            for layer in claim["layers"]:
+                desc = blob(layer["statement"], layer["mediaType"])
+                desc["annotations"] = layer["annotations"]
+                layers.append(desc)
+            subject = {key: images[claim["subject"]][key] for key in ("digest", "size", "mediaType")}
+            config = blob({}, "application/vnd.oci.empty.v1+json")
+            desc = blob({"schemaVersion": 2, "artifactType": "application/vnd.docker.attestation.manifest.v1+json",
+                         "config": config, "layers": layers, "subject": subject}, manifest_type)
+            desc["platform"] = {"os": "unknown", "architecture": "unknown"}
+            desc["annotations"] = {"vnd.docker.reference.type": "attestation-manifest"}
+            reference = claim["reference"]
+            if reference is not None:
+                desc["annotations"]["vnd.docker.reference.digest"] = images[reference]["digest"] if isinstance(reference, int) else reference
+            manifests.append(desc)
+        selected = blob({"schemaVersion": 2, "manifests": manifests}, "application/vnd.oci.image.index.v1+json")
         blobs["index.json"] = json.dumps({"schemaVersion": 2, "manifests": [selected]}).encode()
         blobs["oci-layout"] = b'{"imageLayoutVersion":"1.0.0"}'
-        def write_image():
-            path = self.root / "public.oci.tar"
-            with tarfile.open(path, "w") as archive:
-                for name, raw in blobs.items():
-                    info = tarfile.TarInfo(name)
-                    info.size = len(raw)
-                    archive.addfile(info, io.BytesIO(raw))
-            return path
-        self.assertEqual(MODULE["image_descriptor"](write_image(), True), selected["digest"])
+        if tamper:
+            blobs[next(iter(blobs))] += b" "
+        path = self.root / "public.oci.tar"
+        with tarfile.open(path, "w") as archive:
+            for name, raw in blobs.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(raw)
+                archive.addfile(info, io.BytesIO(raw))
+        return path, selected["digest"]
+
+    def test_image_descriptors_platforms_and_digest_binding(self):
+        path, expected = self.public_image_fixture()
+        self.assertEqual(MODULE["image_descriptor"](path, True), expected)
         # Mutation after export must fail even though outer handoff could be rehashed.
-        name = next(name for name in blobs if name.startswith("blobs/"))
-        blobs[name] += b" "
-        with self.assertRaises(ValueError):
-            MODULE["image_descriptor"](write_image(), True)
+        path, _ = self.public_image_fixture(tamper=True)
+        with self.assertRaisesRegex(ValueError, "OCI blob mismatch"):
+            MODULE["image_descriptor"](path, True)
+
+    def test_each_platform_requires_its_own_complete_attestation(self):
+        for platform in range(2):
+            mutations = {
+                "missing attestation": lambda c: c.pop(platform),
+                "both attestations reference one platform": lambda c: c[platform].update(reference=1 - platform),
+                "missing reference": lambda c: c[platform].update(reference=None),
+                "unknown reference": lambda c: c[platform].update(reference="sha256:" + "f" * 64),
+                "wrong OCI subject": lambda c: c[platform].update(subject=1 - platform),
+                "missing SBOM": lambda c: c[platform]["layers"].pop(0),
+                "missing provenance": lambda c: c[platform]["layers"].pop(1),
+                "duplicate SBOM": lambda c: c[platform]["layers"].append(copy.deepcopy(c[platform]["layers"][0])),
+                "ordinary image layer": lambda c: c[platform]["layers"][0].update(mediaType="application/vnd.oci.image.layer.v1.tar"),
+                "wrong predicate annotation": lambda c: c[platform]["layers"][0]["annotations"].update({"in-toto.io/predicate-type": "wrong"}),
+                "wrong statement type": lambda c: c[platform]["layers"][0]["statement"].update(_type="wrong"),
+                "wrong predicate type": lambda c: c[platform]["layers"][0]["statement"].update(predicateType="wrong"),
+                "non-object statement": lambda c: c[platform]["layers"][0].update(statement=[]),
+                "non-object predicate": lambda c: c[platform]["layers"][0]["statement"].update(predicate=[]),
+                "non-object statement subject": lambda c: c[platform]["layers"][0]["statement"].update(subject=[None]),
+                "non-string SPDX version": lambda c: c[platform]["layers"][0]["statement"]["predicate"].update(spdxVersion=3),
+                "false SBOM format": lambda c: c[platform]["layers"][0]["statement"].update(predicate={"sbom": "not SPDX"}),
+                "false provenance format": lambda c: c[platform]["layers"][1]["statement"].update(predicate={"build": "not SLSA"}),
+                "wrong statement subject": lambda c: c[platform]["layers"][0]["statement"].update(subject=[{"name": "wrong", "digest": {"sha256": "f" * 64}}]),
+            }
+            for name, mutate in mutations.items():
+                with self.subTest(platform=platform, mutation=name):
+                    path, _ = self.public_image_fixture(mutate)
+                    with self.assertRaises(ValueError):
+                        MODULE["image_descriptor"](path, True)
+        def duplicate_claim(claims):
+            extra = copy.deepcopy(claims[0])
+            extra["layers"][0]["statement"]["predicate"]["name"] = "different bytes, same target"
+            claims.append(extra)
+        path, _ = self.public_image_fixture(duplicate_claim)
+        with self.assertRaisesRegex(ValueError, "uniquely reference"):
+            MODULE["image_descriptor"](path, True)
+
+    def test_invalid_image_attestation_refused_with_valid_outer_handoff(self):
+        path, _ = self.public_image_fixture(lambda claims: claims[1]["layers"].pop(0))
+        args, files, _ = self.fixture("docker", docker=True)
+        files["public.oci.tar"] = path.read_bytes()
+        listing = [{"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+                   for name, data in sorted(files.items())]
+        with self.assertRaisesRegex(ValueError, "SPDX SBOM"):
+            self.invoke(args, files, listing)
 
     def test_real_create_then_raw_download(self):
         args, files, listing = self.fixture(brew=True)

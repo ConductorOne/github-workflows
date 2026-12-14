@@ -65,8 +65,11 @@ Runs opted-in source integrity checks against the exact tagged caller source bef
 
 Builds the four Darwin/Linux archives and Syft SPDX documents with
 `goreleaser release --clean --skip=publish,sign`. Gon still signs Darwin
-executables before archiving: the four Apple secrets remain an explicit
-exception, not a claim that build jobs have no signing authority at all.
+executables before archiving: importing the four Apple signing secrets in this
+caller-code job is the intentional, owner-approved GW-6.16 exception. Caller
+code that compromises this build can use the Developer ID, but cannot obtain
+the separate Sigstore provenance identity or publishing roles. This is not a
+claim that build jobs have no signing authority at all.
 Module-version verification stays after compilation. GoReleaser renders notes
 and the formula without publishing either.
 
@@ -100,8 +103,16 @@ duplicates, links, special entries, extra declarations and missing files
 (including omissions from both payload and list), checks every size/digest,
 and requires the exact set derived from trusted repository/tag/inputs.
 It bounds image sizes and checks OCI descriptors, platforms and blobs without
-extracting image tar files. SPDX documents must name their archive. They remain
-**untrusted build claims**, not proof that dependencies are safe.
+extracting image tar files. The public OCI index must have exactly one
+attestation manifest per Linux amd64/arm64 image. Each attestation's reference
+annotation and OCI subject descriptor must bind to that same image; duplicate,
+missing and misassociated attestations fail. Every attestation must contain
+one in-toto SPDX 2 SBOM and one SLSA v1 build-provenance statement, with matching
+predicate annotations/types and no conflicting statement subject. BuildKit's
+OCI-artifact statements have empty subjects because the OCI manifest subject
+binds their layers. Ordinary image layers do not satisfy this requirement.
+Archive SPDX documents must name their archive. Both archive and image SBOMs
+remain **untrusted build claims**, not proof that dependencies are safe.
 
 ### publish-release-manifest (signing and publishing)
 
@@ -133,6 +144,19 @@ The existing Homebrew publisher is the final step, only for `brew: true`.
 `FORMULA_FILE` points directly at verified staging. `RELENG_GITHUB_TOKEN`
 remains the owner's explicit temporary exception; there is no new tap pull
 model or credential in this package.
+
+The formula remains an untrusted build output, just like the compiled
+archives: its name, size and digest are verified, not the safety of its Ruby.
+The signer never evaluates, sources or installs it; the publisher base64-encodes
+the verified file as Contents API data. Consumers still execute the formula
+when using Homebrew, so compromised connector builds can distribute malicious
+Ruby as well as malicious binaries. This residual consumer-code risk is
+intentional under the approved HB-1 requirement to publish the exact verified
+formula with the existing publisher/token. Regenerating from a trusted template
+would change that approved contract and is not silently substituted here.
+This boundary protects the signing/publishing identity; it does not claim to
+make caller-produced formulas safe. The Homebrew pull-model follow-up remains
+separate.
 
 ### record-registry-api
 

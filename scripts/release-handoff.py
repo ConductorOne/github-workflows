@@ -100,39 +100,96 @@ def image_descriptor(path, public):
             if len(root["manifests"]) != 1:
                 raise ValueError("expected one public index descriptor")
             selected = root["manifests"][0]
-            platforms = set()
-            attestations = 0
 
             def descriptor(desc):
-                nonlocal attestations
                 value = desc["digest"]
                 if not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
                     raise ValueError("invalid OCI digest")
-                member = members["blobs/sha256/" + value[7:]]
+                name = "blobs/sha256/" + value[7:]
+                member = members[name]
                 if not member.isfile() or member.size != desc["size"] or digest(archive.extractfile(member)) != value[7:]:
                     raise ValueError("OCI blob mismatch")
-                media = desc["mediaType"]
-                if media.endswith("image.index.v1+json") or media.endswith("manifest.list.v2+json"):
-                    for child in load_json(read(member.name.removeprefix("./")))["manifests"]:
-                        descriptor(child)
-                elif media.endswith("image.manifest.v1+json") or media.endswith("manifest.v2+json"):
-                    manifest = load_json(read(member.name.removeprefix("./")))
-                    descriptor(manifest["config"])
-                    for layer in manifest["layers"]:
-                        descriptor(layer)
-                    platform = desc.get("platform", {})
-                    pair = (platform.get("os"), platform.get("architecture"))
-                    if pair == ("unknown", "unknown"):
-                        if desc.get("annotations", {}).get("vnd.docker.reference.type") != "attestation-manifest":
-                            raise ValueError("unknown image platform")
-                        attestations += 1
-                    else:
-                        if pair in platforms:
-                            raise ValueError("duplicate image platform")
-                        platforms.add(pair)
-            descriptor(selected)
-            if platforms != {("linux", "amd64"), ("linux", "arm64")} or attestations < 2:
-                raise ValueError("public image requires both platforms and build attestations")
+                return name
+
+            if selected["mediaType"] != "application/vnd.oci.image.index.v1+json":
+                raise ValueError("public image requires an OCI index")
+            index = load_json(read(descriptor(selected)))
+            if index.get("schemaVersion") != 2:
+                raise ValueError("invalid OCI index schema")
+            platforms = {}
+            attestations = []
+            seen = set()
+            manifest_type = "application/vnd.oci.image.manifest.v1+json"
+            for desc in index["manifests"]:
+                if desc["mediaType"] != manifest_type or desc["digest"] in seen:
+                    raise ValueError("invalid or duplicate OCI manifest descriptor")
+                seen.add(desc["digest"])
+                manifest = load_json(read(descriptor(desc)))
+                if manifest.get("schemaVersion") != 2:
+                    raise ValueError("invalid OCI manifest schema")
+                config = load_json(read(descriptor(manifest["config"])))
+                for layer in manifest["layers"]:
+                    descriptor(layer)
+                platform = desc.get("platform", {})
+                pair = (platform.get("os"), platform.get("architecture"))
+                if pair == ("unknown", "unknown"):
+                    if desc.get("annotations", {}).get("vnd.docker.reference.type") != "attestation-manifest":
+                        raise ValueError("unknown image platform")
+                    attestations.append((desc, manifest))
+                else:
+                    if pair not in {("linux", "amd64"), ("linux", "arm64")} or pair in platforms:
+                        raise ValueError("invalid or duplicate image platform")
+                    if (config.get("os"), config.get("architecture")) != pair:
+                        raise ValueError("image config does not match its platform")
+                    platforms[pair] = desc
+            if set(platforms) != {("linux", "amd64"), ("linux", "arm64")}:
+                raise ValueError("public image requires both platforms")
+            images = {desc["digest"]: desc for desc in platforms.values()}
+            attested = set()
+            required_predicates = {"https://spdx.dev/Document", "https://slsa.dev/provenance/v1"}
+            for desc, manifest in attestations:
+                reference = desc.get("annotations", {}).get("vnd.docker.reference.digest")
+                if reference not in images or reference in attested:
+                    raise ValueError("attestation must uniquely reference a platform image")
+                subject = manifest.get("subject", {})
+                if not isinstance(subject, dict) or any(
+                    subject.get(key) != images[reference][key] for key in ("digest", "size", "mediaType")
+                ):
+                    raise ValueError("attestation manifest subject does not match its platform image")
+                predicates = set()
+                for layer in manifest["layers"]:
+                    predicate_type = layer.get("annotations", {}).get("in-toto.io/predicate-type")
+                    if (layer["mediaType"] != "application/vnd.in-toto+json" or
+                            predicate_type not in required_predicates or predicate_type in predicates):
+                        raise ValueError("invalid or duplicate image attestation predicate")
+                    statement = load_json(read(descriptor(layer)))
+                    if (not isinstance(statement, dict) or
+                            statement.get("_type") != "https://in-toto.io/Statement/v1" or
+                            statement.get("predicateType") != predicate_type):
+                        raise ValueError("image attestation statement does not match its predicate")
+                    # BuildKit OCI-artifact statements have empty subjects: the
+                    # manifest's OCI subject binds every layer to the image.
+                    subjects = statement.get("subject")
+                    if subjects != [] and not (isinstance(subjects, list) and len(subjects) == 1 and
+                                               isinstance(subjects[0], dict) and
+                                               subjects[0].get("digest") == {"sha256": reference[7:]}):
+                        raise ValueError("image attestation statement subject mismatch")
+                    predicate = statement.get("predicate")
+                    if not isinstance(predicate, dict):
+                        raise ValueError("image attestation predicate must be an object")
+                    if predicate_type == "https://spdx.dev/Document":
+                        if (not isinstance(predicate.get("spdxVersion"), str) or
+                                not predicate["spdxVersion"].startswith("SPDX-2.") or
+                                not isinstance(predicate.get("packages"), list)):
+                            raise ValueError("image SBOM must be an SPDX 2 document")
+                    elif not isinstance(predicate.get("buildDefinition"), dict) or not isinstance(predicate.get("runDetails"), dict):
+                        raise ValueError("image build provenance must be SLSA v1")
+                    predicates.add(predicate_type)
+                if predicates != required_predicates:
+                    raise ValueError("each platform requires SPDX SBOM and SLSA build provenance")
+                attested.add(reference)
+            if attested != set(images):
+                raise ValueError("each platform requires exactly one attestation manifest")
             return selected["digest"]
         manifests = load_json(read("manifest.json"))
         if len(manifests) != 1:

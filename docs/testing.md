@@ -2,10 +2,16 @@
 
 Run `make test` and `make docs`. `test-release-handoff.py` refuses tampering,
 missing files (including omission from both payload/list), unknown/false fields,
-duplicates, unsafe paths, links and mismatched enabled sets. The signer fixture
-in `test-per-file-bundles.py` exercises actual pinned-tree signing/finalization
-scripts with fake cosign/AWS, then checks every uploaded manifest URL and the
-signed checksums set. This is fixture evidence, not keyless/provider proof.
+duplicates, unsafe paths, links and mismatched enabled sets. Public OCI fixtures
+also refuse missing, duplicated and misassociated per-platform attestations,
+ordinary image layers posing as attestations, missing SPDX/SLSA predicates,
+predicate annotation/type mismatches and conflicting statement subjects.
+The positive fixture models BuildKit's OCI-subject binding with empty in-toto
+subjects; fixture SBOM/provenance contents remain untrusted claims.
+The signer fixture in `test-per-file-bundles.py` exercises actual pinned-tree
+signing/finalization scripts with fake cosign/AWS, then checks every uploaded
+manifest URL and the signed checksums set. This is fixture evidence, not
+keyless/provider proof.
 
 For live acceptance, use a throwaway branch off `main` in
 `ConductorOne/baton-github-test`, point its reusable-workflow caller at the
