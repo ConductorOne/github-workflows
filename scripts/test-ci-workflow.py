@@ -38,6 +38,9 @@ class RepositoryCiTest(unittest.TestCase):
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
                     if step["uses"].startswith("actions/checkout@"):
                         self.assertFalse(step["with"]["persist-credentials"])
+        go_setup = next(step for step in go_job["steps"] if step.get("name") == "Set up Go")
+        self.assertEqual(next(step for step in workflow["jobs"]["shell-tests"]["steps"]
+                              if step.get("name") == "Set up Go"), go_setup)
         runs = [step.get("run", "") for step in workflow["jobs"]["shell-tests"]["steps"]]
         self.assertEqual(runs.count("make test-scripts"), 1)
         for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py",
