@@ -20,8 +20,14 @@ completed publication and API errors before artifact access. Its inventory
 check keeps the recovery protocol aligned with the pinned signer steps.
 `test-release-handoff.py` runs `verify-all` across all sixteen enabled-option
 combinations and checks that partial failures never emit trusted image results.
-`test-release-publication.py` checks reuse of those results and refusal of
-pushed/registry digest mismatches with fake providers.
+`test-release-publication.py` checks reuse of those results, refuses a mismatched
+local OCI digest before any copy, retains pushed/registry digest mismatch
+checks, and proves that AccessDenied from the Lambda `ecr:DescribeImages`
+lookup also prevents copying. Tar transport fixtures refuse compression,
+noncanonical path aliases and excessive entry counts, while allowing one
+leading `./`. The recovery tests also load a sanitized real failed-attempt
+Jobs API response from canary `.6`, retaining its actual step inventory and
+post-action numbering; no compatibility relaxation was needed.
 `test-sign-release-files.py` compiles the real provenance helper once, exercises
 all four producer predicates, and stubs cosign for archive signing.
 

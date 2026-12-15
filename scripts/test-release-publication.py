@@ -36,7 +36,10 @@ class PublicationTests(unittest.TestCase):
             bin_.mkdir()
             (bin_ / 'aws').write_text('''#!/usr/bin/env python3
 import os, sys
-if os.environ.get("EXISTING") == "true":
+if os.environ.get("ACCESS_DENIED") == "true":
+    print("AccessDeniedException: not authorized to perform ecr:DescribeImages", file=sys.stderr)
+    sys.exit(254)
+elif os.environ.get("EXISTING") == "true":
     print('{"imageDetails":[{"imageDigest":"existing"}]}')
 else:
     print("ImageNotFoundException", file=sys.stderr)
@@ -74,6 +77,10 @@ else:
             before = (root / 'calls').read_text()
             self.assertNotEqual(invoke(registry, EXISTING='true').returncode, 0)
             self.assertEqual((root / 'calls').read_text(), before, 'existing version must fail before any push')
+            denied = invoke(registry, ACCESS_DENIED='true')
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn(b'AccessDeniedException', denied.stderr)
+            self.assertEqual((root / 'calls').read_text(), before, 'denied lookup must fail before any copy')
             for document in ({}, {'lambda.docker.tar': 'wrong'}, {'lambda.docker.tar': None}):
                 descriptor_file.write_text(json.dumps(document))
                 self.assertNotEqual(invoke(registry).returncode, 0)
@@ -87,14 +94,15 @@ else:
             root = Path(temporary)
             verified = root / 'verified/docker'
             verified.mkdir(parents=True)
-            # Deliberately not parseable: this boundary consumes the verifier's
-            # trusted result rather than reopening and revalidating an OCI tar.
+            # Skopeo is stubbed: the verifier's trusted descriptor is checked
+            # against the local inspect result before any publication.
             (verified / 'public.oci.tar').write_bytes(b'already verified fixture')
             manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
             expected = 'sha256:' + hashlib.sha256(manifest).hexdigest()
             descriptor_file = root / 'verified/image-descriptors.json'
             descriptor_file.write_text(json.dumps({'public.oci.tar': expected}))
             (root / 'manifest').write_bytes(manifest)
+            (root / 'local-manifest').write_bytes(manifest)
             (root / 'scripts').mkdir()
             (root / 'scripts/run-once.sh').symlink_to(ROOT / 'scripts/run-once.sh')
             (root / 'scripts/cosign-errors.sh').symlink_to(ROOT / 'scripts/cosign-errors.sh')
@@ -110,7 +118,8 @@ if args[0] == "copy":
     pathlib.Path(args[args.index("--digestfile") + 1]).write_text(os.environ["PUSHED"])
 else:
     assert args[0] == "inspect" and "--raw" in args
-    sys.stdout.buffer.write(pathlib.Path(os.environ["MANIFEST"]).read_bytes())
+    source = "LOCAL_MANIFEST" if args[-1].startswith("oci-archive:") else "MANIFEST"
+    sys.stdout.buffer.write(pathlib.Path(os.environ[source]).read_bytes())
 ''')
             for name in ('cosign', 'go'):
                 (bin_ / name).write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PUBLISH_CALLS"\n')
@@ -119,7 +128,8 @@ else:
             env = {**os.environ, 'PATH': str(bin_) + os.pathsep + os.environ['PATH'],
                    'VERIFIED_ROOT': str(root / 'verified'), 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
                    'CANDIDATE_TAG': 'release-candidate-123-1', 'PUSHED': expected,
-                   'MANIFEST': str(root / 'manifest'), 'CALLS': str(root / 'calls'),
+                   'MANIFEST': str(root / 'manifest'), 'LOCAL_MANIFEST': str(root / 'local-manifest'),
+                   'CALLS': str(root / 'calls'),
                    'PUBLISH_CALLS': str(root / 'publish-calls')}
             def invoke(**extra):
                 return subprocess.run(['bash', str(ROOT / 'scripts/push-release-image.sh'), 'public'],
@@ -133,6 +143,15 @@ else:
             self.assertEqual((root / '_output/images/example_1.2.3_digests.txt').read_text(),
                              expected + '  public.ecr.aws/conductorone/example:release-candidate-123-1\n')
             before = (root / 'publish-calls').read_text()
+            prior_calls = (root / 'calls').read_text().splitlines()
+            (root / 'local-manifest').write_bytes(manifest + b' ')
+            self.assertNotEqual(invoke().returncode, 0)
+            new_calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()[len(prior_calls):]]
+            self.assertEqual(len(new_calls), 1)
+            self.assertEqual(new_calls[0][0], 'inspect')
+            self.assertTrue(new_calls[0][-1].startswith('oci-archive:'))
+            self.assertEqual((root / 'publish-calls').read_text(), before, 'local digest mismatch must not copy or sign')
+            (root / 'local-manifest').write_bytes(manifest)
             self.assertNotEqual(invoke(PUSHED='sha256:' + '0' * 64).returncode, 0)
             self.assertEqual((root / 'publish-calls').read_text(), before)
             (root / 'manifest').write_bytes(manifest + b' ')

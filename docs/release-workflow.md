@@ -85,7 +85,9 @@ documents. Windows signing here means neither Sigstore nor Authenticode.
 
 `goreleaser build` compiles binaries; `scripts/build-release-images.sh`
 assembles files without registry credentials. Public transport is a two-platform
-OCI archive with build SBOM attestations. Lambda transport is a single
+OCI archive with explicit `oci-artifact=true`, SPDX SBOM attestation and
+`type=provenance,mode=min,version=v1` build provenance; these are requested
+rather than inherited from BuildKit defaults. Lambda transport is a single
 linux/arm64 Docker archive with `baton_lambda_support`, no build provenance or
 SBOM, the existing entrypoint and current version/commit/time labels.
 QEMU image caching is disabled; BuildKit has no imported/exported cache.
@@ -103,8 +105,10 @@ Downloads skip decompression. `scripts/verify-handoff.sh` runs the Python
 duplicates, links, special entries, extra declarations and missing files
 (including omissions from both payload and list), checks every size/digest,
 and requires the exact set derived from trusted repository/tag/inputs.
-It bounds image sizes and checks OCI descriptors, platforms and blobs without
-extracting image tar files. The public OCI index must have exactly one
+It accepts only uncompressed image tar transports, caps their entries at 4,096,
+rejects noncanonical names (apart from one leading `./`) and traversal, and
+checks OCI descriptors, platforms and blobs without extracting image tar files.
+The public OCI index must have exactly one
 attestation manifest per Linux amd64/arm64 image. Each attestation's reference
 annotation and OCI subject descriptor must bind to that same image; duplicate,
 missing and misassociated attestations fail. Every attestation must contain
@@ -119,6 +123,10 @@ Only after every enabled handoff passes, verification writes
 reuses its trusted public index and Lambda config digests instead of parsing
 the image archives again; pushed/registry digest comparisons and public
 `--preserve-digests` remain mandatory. Producer ZIPs cannot provide this result.
+Before the public registry copy, Skopeo's raw local OCI manifest hash must also
+match the trusted index digest. The pushed digest and both registry reads remain
+checked afterward, so a local mismatch refuses publication rather than only
+detecting it after a copy.
 
 ### publish-release-manifest (signing and publishing)
 
@@ -127,14 +135,28 @@ source **as data**, verifies the source commit, then generates all predicates
 using `cmd/release-provenance` from the pinned workflow tree. It signs archives
 and installers and attests provenance/SPDX before `Publication started`.
 
-After the marker it assumes the existing Lambda role, publishes the Docker
-file to the version tag, returns to the artifacts role and pushes the public
+After the marker it assumes the existing Lambda role, checks that the target
+version is absent, publishes the Docker file to the version tag, returns to the
+artifacts role and pushes the public
 OCI file with `skopeo --all --preserve-digests`. The pushed public index must
 equal the handed-over index descriptor; both image records use the registry
 digest, not a tar hash. Lambda publication also requires Docker v2 manifest,
 Docker config and gzip layer media types and the original exported config
 digest (binding the built entrypoint, architecture and labels). These are
 structural checks, not proof of a live Lambda invocation.
+
+The existing `GitHubActionsECRPushRole-<repository>` Lambda push role must permit
+`ecr:DescribeImages` on that repository as well as its existing push actions.
+The no-overwrite preflight calls this action before `skopeo copy`; only
+`ImageNotFoundException` permits an absent version. AccessDenied and other
+lookup failures stop publication without copying. Owners must verify this
+permission on every affected push role before production rollout; this change
+does not add IAM permissions or bypass the lookup. The committed
+[push-role policy source](https://github.com/ductone/ops/blob/b11c494255fe6b2491dfd33264ea2e8841704a40/projects/container-registry/50-ecr/ecr.go#L1387-L1415)
+already grants `ecr:DescribeImages` on `repoArn`; source inspection is not proof
+that every deployed role is current. Live canary `.6` already
+exercised the lookup on `GitHubActionsECRPushRole-baton-github-test`; the new
+post-review canary repeats that permission check on its unchanged role.
 Public signing precedes promotion and provenance
 attestation. The job then creates signed unified checksums, generates/merges
 and signs the manifest and uploads the existing S3 filenames and keys.

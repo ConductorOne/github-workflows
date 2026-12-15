@@ -157,6 +157,26 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(result['error'], 'HTTP 503')
         self.assertEqual(result['calls'], [['attempt', 1]])
 
+    def test_sanitized_real_failed_attempt_history(self):
+        fixture = json.loads((ROOT / 'scripts/testdata/recovery-prepublication-jobs.json').read_text())
+        history = fixture['response']
+        script = step('publish-release-manifest', 'Validate artifact identities and recovery boundary')['with']['script']
+        artifact = {'name': 'gw6-binaries-1', 'expired': False,
+                    'workflow_run': {'id': 123, 'head_sha': 'verified-source'}}
+        env = {'GITHUB_RUN_ATTEMPT': '2', 'BINARIES_ID': '10'}
+        result = invoke(script, env=env, artifacts={'10': artifact}, history=history)
+        self.assertIsNone(result['error'], result)
+        self.assertEqual(result['calls'], [['attempt', 1], ['artifact', 10]])
+        signer = next(job for job in history['jobs'] if job['name'] == 'release / publish-release-manifest')
+        self.assertEqual([step['number'] for step in signer['steps'][-4:]], [54, 55, 56, 57])
+        marker = next(step for step in signer['steps'] if step['name'] == 'Publication started')
+        for conclusion in ('success', 'cancelled', None):
+            with self.subTest(marker=conclusion):
+                changed = copy.deepcopy(history)
+                changed_signer = next(job for job in changed['jobs'] if job['name'] == signer['name'])
+                next(step for step in changed_signer['steps'] if step['name'] == marker['name'])['conclusion'] = conclusion
+                self.assertIsNotNone(invoke(script, env=env, artifacts={'10': artifact}, history=changed)['error'])
+
     def test_explicit_skipped_signer_and_retained_jobs_allow_recovery(self):
         script = step('publish-release-manifest', 'Validate artifact identities and recovery boundary')['with']['script']
         artifact = {'name': 'gw6-binaries-1', 'expired': False,

@@ -206,6 +206,41 @@ class HandoffTests(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(raw))
         return path, selected["digest"]
 
+    def test_image_transport_rejects_compression_aliases_and_excessive_members(self):
+        import bz2
+        import gzip
+        import lzma
+        for compress in (gzip.compress, bz2.compress, lzma.compress):
+            with self.subTest(compression=compress.__module__):
+                path, _ = self.public_image_fixture()
+                path.write_bytes(compress(path.read_bytes()))
+                with self.assertRaises(tarfile.ReadError):
+                    MODULE["image_descriptor"](path, True)
+        for name in ("dir//file", "dir/./file", "dir/../file", "././file", "file/", "/file", "../file"):
+            with self.subTest(alias=name):
+                path, _ = self.public_image_fixture()
+                with tarfile.open(path, "a") as archive:
+                    archive.addfile(tarfile.TarInfo(name), io.BytesIO(b""))
+                with self.assertRaisesRegex(ValueError, "unsafe/duplicate"):
+                    MODULE["image_descriptor"](path, True)
+        path = self.root / "too-many.oci.tar"
+        with tarfile.open(path, "w") as archive:
+            for number in range(MODULE["MAX_IMAGE_MEMBERS"] + 1):
+                archive.addfile(tarfile.TarInfo(f"member-{number}"), io.BytesIO(b""))
+        with self.assertRaisesRegex(ValueError, "too many image entries"):
+            MODULE["image_descriptor"](path, True)
+
+    def test_image_transport_allows_one_leading_dot_prefix(self):
+        path, expected = self.public_image_fixture()
+        with tarfile.open(path, "r:") as archive:
+            files = {item.name: archive.extractfile(item).read() for item in archive}
+        with tarfile.open(path, "w") as archive:
+            for name, raw in files.items():
+                member = tarfile.TarInfo("./" + name)
+                member.size = len(raw)
+                archive.addfile(member, io.BytesIO(raw))
+        self.assertEqual(MODULE["image_descriptor"](path, True), expected)
+
     def test_image_descriptors_platforms_and_digest_binding(self):
         path, expected = self.public_image_fixture()
         self.assertEqual(MODULE["image_descriptor"](path, True), expected)

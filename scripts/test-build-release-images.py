@@ -66,6 +66,8 @@ else:
                 self.assertIn('org.opencontainers.image.version=1.2.3', args)
                 self.assertTrue(any(value.startswith('org.opencontainers.image.created=') for value in args))
             self.assertIn('--attest=type=sbom', calls[0])
+            self.assertIn('--attest=type=provenance,mode=min,version=v1', calls[0])
+            self.assertIn('type=oci,oci-artifact=true,dest=', calls[0][calls[0].index('--output') + 1])
             self.assertEqual(calls[0][calls[0].index('--platform') + 1], 'linux/amd64,linux/arm64')
             self.assertEqual(calls[1][calls[1].index('--platform') + 1], 'linux/arm64')
             self.assertIn('--provenance=false', calls[1])

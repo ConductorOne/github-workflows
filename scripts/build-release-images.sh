@@ -37,8 +37,9 @@ if [[ "$PUBLIC_IMAGE" == true ]]; then
   fi
   docker buildx build --platform linux/amd64,linux/arm64 \
     "${labels[@]}" --label 'org.opencontainers.image.description=ConductorOne Baton connector' \
-    --attest=type=sbom --file "$workflows/_generated/Dockerfile" \
-    --output "type=oci,dest=$handoff/public.oci.tar" "$context"
+    --attest=type=sbom --attest=type=provenance,mode=min,version=v1 \
+    --file "$workflows/_generated/Dockerfile" \
+    --output "type=oci,oci-artifact=true,dest=$handoff/public.oci.tar" "$context"
   rm -rf "$context"
 fi
 if [[ "$LAMBDA_IMAGE" == true ]]; then

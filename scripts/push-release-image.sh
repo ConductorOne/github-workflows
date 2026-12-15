@@ -36,6 +36,9 @@ if [[ "$kind" == lambda ]]; then
 elif [[ "$kind" == public ]]; then
   ref="public.ecr.aws/conductorone/$REPO_NAME:$CANDIDATE_TAG"
   expected="$(jq -er '."public.oci.tar" | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$descriptor_file")"
+  skopeo inspect --raw "oci-archive:$VERIFIED_ROOT/docker/public.oci.tar" > _output/images/public.local-manifest.json
+  local_digest="$(sha256sum _output/images/public.local-manifest.json | cut -d' ' -f1)"
+  [[ "$expected" == "sha256:$local_digest" ]]
   skopeo copy --all --preserve-digests --authfile "$HOME/.docker/config.json" \
     --digestfile _output/images/public.digest \
     "oci-archive:$VERIFIED_ROOT/docker/public.oci.tar" "docker://$ref"

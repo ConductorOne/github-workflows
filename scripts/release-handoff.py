@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import stat
@@ -13,6 +14,7 @@ import zipfile
 
 MAX_FILE = 4 * 1024**3
 MAX_TOTAL = 8 * 1024**3
+MAX_IMAGE_MEMBERS = 4096
 
 
 def digest(stream):
@@ -73,12 +75,15 @@ def verify_sbom(data, archive):
 
 def image_descriptor(path, public):
     # Do not extract caller-controlled image tar files. Skopeo consumes verified data.
-    with tarfile.open(path, "r:*") as archive:
+    with tarfile.open(path, "r:") as archive:
         members = {}
         total = 0
-        for item in archive:
-            name = item.name.removeprefix("./").rstrip("/")
-            if not name or name.startswith("/") or ".." in name.split("/") or "\\" in name or name in members:
+        for number, item in enumerate(archive, 1):
+            if number > MAX_IMAGE_MEMBERS:
+                raise ValueError("too many image entries")
+            name = item.name.removeprefix("./")
+            if (not name or name.startswith("/") or ".." in name.split("/") or "\\" in name or
+                    posixpath.normpath(name) != name or name in members):
                 raise ValueError("unsafe/duplicate image entry")
             if not (item.isfile() or item.isdir()) or item.size > MAX_FILE:
                 raise ValueError("non-regular or oversized image entry")
