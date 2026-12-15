@@ -39,8 +39,11 @@ class RepositoryCiTest(unittest.TestCase):
                     if step["uses"].startswith("actions/checkout@"):
                         self.assertFalse(step["with"]["persist-credentials"])
         go_setup = next(step for step in go_job["steps"] if step.get("name") == "Set up Go")
-        self.assertEqual(next(step for step in workflow["jobs"]["shell-tests"]["steps"]
-                              if step.get("name") == "Set up Go"), go_setup)
+        shell_steps = workflow["jobs"]["shell-tests"]["steps"]
+        self.assertEqual(next(step for step in shell_steps if step.get("name") == "Set up Go"), go_setup)
+        shell_names = [step["name"] for step in shell_steps]
+        self.assertLess(shell_names.index("Select the apt-provided Python yq"), shell_names.index("Set up Go"))
+        self.assertLess(shell_names.index("Set up Go"), shell_names.index("Test scripts and workflow contracts"))
         runs = [step.get("run", "") for step in workflow["jobs"]["shell-tests"]["steps"]]
         self.assertEqual(runs.count("make test-scripts"), 1)
         for test in ("test-deny-os.sh", "test-ca-trust-guard.sh", "test-tool-integrity.py",

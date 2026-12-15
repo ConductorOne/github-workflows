@@ -66,16 +66,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
       # The tests need kislyuk's Python/jq yq, not the runner's mikefarah yq.
       - name: Install script test dependencies from Ubuntu apt
         run: sudo apt-get update && sudo apt-get install --yes jq yq gettext-base
       - name: Select the apt-provided Python yq
         run: echo /usr/bin >> "$GITHUB_PATH"
+      # Set Go after /usr/bin so the runner's older Go cannot shadow it.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Test scripts and workflow contracts
         run: make test-scripts
 
