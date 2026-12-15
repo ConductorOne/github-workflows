@@ -128,13 +128,15 @@ exit "$STATUS"
                     if args[2] == "cosign":
                         self.assertIn("--fulcio-auth-flow=token", args)
                         self.assertIn("--oidc-provider=github-actions", args)
-        self.assertEqual(counts, {"binaries": 3, "windows": 2, "oci": 1, "lambda": 0})
+        self.assertEqual(counts, {"binaries": 2, "windows": 0, "oci": 0, "lambda": 0})
 
     def test_workflow_options_timeouts_and_registry_failure(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yaml").read_text()
         # Join continuation lines before finding each actual signing invocation.
-        lines = workflow.replace("\\\n", " ").splitlines()
-        calls = [line for line in lines if re.search(r"cosign-retry\.sh (sign-blob|sign|attest-blob|attest) ", line)]
+        signer = "\n".join((ROOT / "scripts" / name).read_text() for name in (
+            "sign-release-files.sh", "push-release-image.sh", "finalize-release.sh"))
+        lines = signer.replace("\\\n", " ").splitlines()
+        calls = [line for line in lines if re.search(r"run-once\.sh cosign (sign-blob|sign|attest-blob|attest) ", line)]
         self.assertEqual(len(calls), 8)
         for call in calls:
             self.assertEqual(call.count("--fulcio-auth-flow=token"), 1)

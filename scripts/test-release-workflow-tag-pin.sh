@@ -20,5 +20,5 @@ assert_tag_pin() {
 
 assert_tag_pin goreleaser-binaries "Run GoReleaser"
 assert_tag_pin goreleaser-windows "Run GoReleaser for Windows"
-assert_tag_pin goreleaser-docker "Run GoReleaser for Docker OCI"
-assert_tag_pin goreleaser-docker "Run GoReleaser for Lambda"
+# One checked-in transport script invokes both GoReleaser builds in this env.
+assert_tag_pin goreleaser-docker "Build image files without publishing"

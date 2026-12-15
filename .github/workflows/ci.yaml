@@ -71,6 +71,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes jq yq gettext-base
       - name: Select the apt-provided Python yq
         run: echo /usr/bin >> "$GITHUB_PATH"
+      # Set Go after /usr/bin so the runner's older Go cannot shadow it.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Test scripts and workflow contracts
         run: make test-scripts
 

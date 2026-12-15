@@ -191,6 +191,7 @@ jobs:
       ref: ${{ job.workflow_sha }}
       go_main_package: ${{ steps.release-options.outputs.go_main_package }}
       brew_tap: ${{ steps.release-options.outputs.brew_tap }}
+      github_prerelease: ${{ steps.github-release.outputs.prerelease }}
     steps:
       - name: Checkout pinned connector workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -280,61 +281,6 @@ jobs:
             "$GO_MAIN_PACKAGE_INPUT" \
             "$BREW_TAP_INPUT" >> "$GITHUB_OUTPUT"
 
-  release-preflight:
-    needs: determine-workflows-ref
-    runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: local
-    permissions:
-      contents: read
-    outputs:
-      github_prerelease: ${{ steps.github-release.outputs.prerelease }}
-    steps:
-      - name: Checkout connector workflows
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: _workflows
-          repository: ConductorOne/github-workflows
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-
-      - name: Enforce runner CA trust
-        uses: ./_workflows/.github/actions/ca-trust-guard
-
-      - name: Install locked release tools
-        id: tools
-        timeout-minutes: 15
-        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
-        uses: ./_workflows/.github/actions/locked-tools
-        with:
-          tools: go
-
-      - name: Checkout caller repo
-        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: _caller
-          repository: ${{ github.event.repository.full_name }}
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Verify caller checkout matches release tag
-        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          EXPECTED_COMMIT: ${{ github.sha }}
-        run: bash _workflows/scripts/verify-release-checkout.sh _caller
-
-      - name: Check caller Go requirement
-        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
-        env:
-          EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
-          EXPECTED_LOCK_SHA256: ${{ steps.tools.outputs.lock_sha256 }}
-          LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
-        run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _caller/go.mod _workflows/go.mod
-
       - name: Capture GitHub Release pre-release setting
         id: github-release
         env:
@@ -380,6 +326,75 @@ jobs:
           fi
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
+  release-preflight:
+    needs: determine-workflows-ref
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout connector workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: _workflows
+          repository: ConductorOne/github-workflows
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Assert no signing identity
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
+              if (process.env[name] !== undefined) throw new Error('Unexpected identity provider')
+            }
+            let denied = false
+            try { await core.getIDToken('gw6-isolation-probe') }
+            catch (error) {
+              if (!error.message.includes('Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable')) throw error
+              denied = true
+            }
+            if (!denied) throw new Error('Build job obtained a signing identity')
+
+      - name: Enforce runner CA trust
+        uses: ./_workflows/.github/actions/ca-trust-guard
+
+      - name: Install locked release tools
+        id: tools
+        timeout-minutes: 15
+        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
+        uses: ./_workflows/.github/actions/locked-tools
+        with:
+          tools: go
+
+      - name: Checkout caller repo
+        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: _caller
+          repository: ${{ github.event.repository.full_name }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify caller checkout matches release tag
+        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: bash _workflows/scripts/verify-release-checkout.sh _caller
+
+      - name: Check caller Go requirement
+        if: inputs.go_source_hygiene == true || inputs.go_vulnerability_scan == true
+        env:
+          EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
+          EXPECTED_LOCK_SHA256: ${{ steps.tools.outputs.lock_sha256 }}
+          LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
+        run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _caller/go.mod _workflows/go.mod
+
+
       - name: Verify generated source and module hygiene
         if: inputs.go_source_hygiene == true
         working-directory: _caller
@@ -415,13 +430,10 @@ jobs:
     env:
       GOTOOLCHAIN: local
     permissions:
-      contents: write # Create/upload the caller repository's GitHub release assets.
-      id-token: write # <-- needed for cosign keyless (OIDC)
+      contents: read
     outputs:
-      s3_directory: ${{ steps.s3-directory.outputs.S3_DIRECTORY }}
-      binaries_manifest: ${{ steps.generate-binaries-manifest.outputs.binaries_manifest }}
-      binaries_checksums: ${{ steps.output-checksums.outputs.checksums }}
-      released_at: ${{ steps.release-meta.outputs.released_at }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      handoff_sha256: ${{ steps.handoff.outputs.handoff_sha256 }}
     steps:
       - name: Checkout connector workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -430,6 +442,21 @@ jobs:
           repository: ConductorOne/github-workflows
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+
+      - name: Assert no signing identity
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
+              if (process.env[name] !== undefined) throw new Error('Unexpected identity provider')
+            }
+            let denied = false
+            try { await core.getIDToken('gw6-isolation-probe') }
+            catch (error) {
+              if (!error.message.includes('Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable')) throw error
+              denied = true
+            }
+            if (!denied) throw new Error('Build job obtained a signing identity')
 
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
@@ -457,19 +484,6 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: bash _workflows/scripts/verify-release-checkout.sh _caller
 
-      - name: Derive AWS role names
-        id: role-names
-        working-directory: _workflows
-        shell: bash
-        env:
-          REPO_OWNER: ${{ github.event.repository.owner.login }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GHA-Artifacts- \
-            --suffix "${REPO_OWNER}-${REPO_NAME}" \
-            --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
-
       - name: Check caller Go requirement
         env:
           EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
@@ -477,43 +491,19 @@ jobs:
           LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
         run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _caller/go.mod _workflows/go.mod
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v2.6.6
-
-      - name: Calculate S3 directory
-        id: s3-directory
-        shell: bash
-        run: |
-          ORG="${{ github.event.repository.owner.login }}"
-          REPO="${{ github.event.repository.name }}"
-          STORAGE_NAME="${{ inputs.release_storage_name }}"
-          TAG="${{ inputs.tag }}"
-          if [ -z "$STORAGE_NAME" ]; then
-            STORAGE_NAME="$REPO"
-          fi
-          echo "S3_DIRECTORY=releases/$ORG/$STORAGE_NAME/$TAG" >> "$GITHUB_OUTPUT"
-
       - name: Generate configs for binaries
         working-directory: _workflows
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
           BREW_TAP: ${{ needs.determine-workflows-ref.outputs.brew_tap }}
-          # For provenance predicate template
-          WORKFLOWS_REF: ${{ needs.determine-workflows-ref.outputs.ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          GITHUB_RELEASE_PRERELEASE: ${{ needs.release-preflight.outputs.github_prerelease == 'true' && 'true' || 'false' }}
+          GITHUB_RELEASE_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease == 'true' && 'true' || 'false' }}
         run: |
-          set -o pipefail
-          mkdir -p "${GENERATED_DIR}"
-          export BUILD_STARTED_ON=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          envsubst < .gon-amd64-template.json | tee "${GENERATED_DIR}/.gon-amd64.json"
-          envsubst < .gon-arm64-template.json | tee "${GENERATED_DIR}/.gon-arm64.json"
-          envsubst < templates/.goreleaser-binaries-template.yaml.tmpl | tee "${GENERATED_DIR}/.goreleaser.binaries.yaml"
-          envsubst < templates/.slsa-provenance-predicate-template.json.tmpl | tee "${GENERATED_DIR}/predicate.json"
+          set -euo pipefail
+          mkdir -p "$GENERATED_DIR"
+          envsubst < .gon-amd64-template.json > "$GENERATED_DIR/.gon-amd64.json"
+          envsubst < .gon-arm64-template.json > "$GENERATED_DIR/.gon-arm64.json"
+          envsubst < templates/.goreleaser-binaries-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.binaries.yaml"
 
       - name: Import Keychain Certs
         uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
@@ -521,34 +511,13 @@ jobs:
           p12-file-base64: ${{ secrets.APPLE_SIGNING_KEY_P12 }}
           p12-password: ${{ secrets.APPLE_SIGNING_KEY_P12_PASSWORD }}
 
-      - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
-        with:
-          role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
-          aws-region: us-west-2
-
       - name: Run GoReleaser
         working-directory: _caller
-        run: goreleaser release --clean --config ../_workflows/_generated/.goreleaser.binaries.yaml
+        run: goreleaser release --clean --skip=publish,sign --config ../_workflows/_generated/.goreleaser.binaries.yaml
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
           AC_PASSWORD: ${{ secrets.AC_PASSWORD }}
           AC_PROVIDER: ${{ secrets.AC_PROVIDER }}
-
-      # GoReleaser renders the formula (skip_upload) and this step writes it,
-      # retrying when a concurrent release moved the tap's branch.
-      # The tap-scoped replacement token is deferred; this is the only legacy-token consumer.
-      - name: Publish Homebrew formula
-        if: inputs.brew == true
-        working-directory: _workflows
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
-          HOMEBREW_TAP_REPO: conductorone/${{ needs.determine-workflows-ref.outputs.brew_tap }}
-          FORMULA_FILE: ${{ github.workspace }}/_caller/dist/homebrew/Formula/${{ github.event.repository.name }}.rb
-          FORMULA_PATH: Formula/${{ github.event.repository.name }}.rb
-          COMMIT_MESSAGE: Brew formula update for ${{ github.event.repository.name }} version ${{ inputs.tag }}
-        run: bash ./scripts/publish-homebrew-formula.sh
 
       - name: Verify binary module version
         if: inputs.verify_module_version == true
@@ -569,170 +538,32 @@ jobs:
             echo "::error::Generated binary module version is '$module_version', expected '$RELEASE_TAG'"
             exit 1
           fi
-      - name: Generate SLSA provenance for archives
-        working-directory: _workflows
-        env:
-          CALLER_DIST: ../_caller/dist
+
+      - name: Prepare binary handoff
+        id: handoff
         shell: bash
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          BREW_ENABLED: ${{ inputs.brew }}
         run: |
           set -euo pipefail
+          # Keep this array nonempty: macOS Bash 3.2 treats an empty array as
+          # unset under nounset, including a quoted ${options[@]} expansion.
+          options=(--producer binaries --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist --target _handoff)
+          if [ "$BREW_ENABLED" = true ]; then options+=(--brew); fi
+          # GoReleaser's notes are data; they are not placed in an environment file.
+          python3 _workflows/scripts/release-handoff.py create "${options[@]}" >> "$GITHUB_OUTPUT"
 
-          PROVENANCE_COUNT=0
-
-          # Find all downloadable archives (not checksums, not signatures, not sboms)
-          for artifact in "${CALLER_DIST}"/*.zip "${CALLER_DIST}"/*.tar.gz; do
-            [ -f "$artifact" ] || continue
-            # Skip if it's not an archive we want to attest
-            [[ "$artifact" == *checksums* ]] && continue
-
-            BASENAME=$(basename "$artifact")
-            echo "Generating provenance for: $BASENAME"
-            ./scripts/cosign-retry.sh attest-blob \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --predicate "${GENERATED_DIR}/predicate.json" \
-              --type slsaprovenance1 \
-              --bundle "${CALLER_DIST}/${BASENAME}.provenance.sigstore.json" \
-              "$artifact" > /dev/null
-            echo "✅ Created ${BASENAME}.provenance.sigstore.json"
-            ((PROVENANCE_COUNT++)) || true
-          done
-
-          # Note: checksums provenance is generated in publish-release-manifest job
-          # after merging with Windows hashes
-
-          echo "Generated provenance bundles: ${PROVENANCE_COUNT}"
-          if [ "$PROVENANCE_COUNT" -eq 0 ]; then
-            echo "::error::No provenance bundles were generated - this indicates a build problem"
-            exit 1
-          fi
-          ls "${CALLER_DIST}"/*.provenance.sigstore.json
-
-      - name: Sign SBOMs as attestation bundles
-        working-directory: _workflows
-        env:
-          CALLER_DIST: ../_caller/dist
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SIGNED_COUNT=0
-
-          # Find all SBOM files generated by GoReleaser (syft)
-          # GoReleaser names SBOMs as: archive.zip.sbom.json or archive.tar.gz.sbom.json
-          for sbom in "${CALLER_DIST}"/*.sbom.json; do
-            [ -f "$sbom" ] || continue
-
-            # Get the archive filename (remove .sbom.json suffix)
-            # e.g., "baton-foo-v1.0.0-darwin-amd64.zip.sbom.json" -> "baton-foo-v1.0.0-darwin-amd64.zip"
-            SBOM_BASENAME=$(basename "$sbom")
-            ARCHIVE_NAME="${SBOM_BASENAME%.sbom.json}"
-
-            # The archive name after stripping .sbom.json already includes the extension (.zip or .tar.gz)
-            ARCHIVE="${CALLER_DIST}/${ARCHIVE_NAME}"
-
-            if [ ! -f "$ARCHIVE" ]; then
-              echo "::error::Could not find archive for SBOM: $sbom (expected: $ARCHIVE)"
-              exit 1
-            fi
-
-            echo "Signing SBOM for: $(basename "$ARCHIVE")"
-            ./scripts/cosign-retry.sh attest-blob \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --predicate "$sbom" \
-              --type https://spdx.dev/Document \
-              --bundle "${ARCHIVE}.sbom.sigstore.json" \
-              "$ARCHIVE" > /dev/null
-            echo "✅ Created $(basename "$ARCHIVE").sbom.sigstore.json"
-            ((SIGNED_COUNT++)) || true
-          done
-
-          echo "Generated SBOM bundles: ${SIGNED_COUNT}"
-          ls "${CALLER_DIST}"/*.sbom.sigstore.json 2>/dev/null || echo "ℹ️ No SBOM bundles generated (GoReleaser may not have generated SBOMs)"
-
-      - name: Upload binary release artifacts to S3
-        working-directory: _workflows
-        env:
-          S3_BUCKET: ${{ env.S3_BUCKET }}
-          S3_DIRECTORY: ${{ steps.s3-directory.outputs.S3_DIRECTORY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./scripts/upload-release-artifacts.sh \
-            --bucket "$S3_BUCKET" \
-            --directory "$S3_DIRECTORY" \
-            --base-dir "../_caller/dist"
-
-      - name: Fetch release metadata
-        id: release-meta
-        working-directory: _workflows
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/_release_metadata"
-          RELEASE_JSON="$GITHUB_WORKSPACE/_release_metadata/github-release.json"
-          CHANGELOG_FILE="$GITHUB_WORKSPACE/_release_metadata/binaries-changelog.md"
-          WORKFLOW_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-          if ! gh api "repos/${{ github.repository }}/releases/tags/${{ inputs.tag }}" > "$RELEASE_JSON" 2>/dev/null; then
-            echo '{}' > "$RELEASE_JSON"
-          fi
-
-          go run ./cmd/release-metadata \
-            -repo-dir ../_caller \
-            -tag "${{ inputs.tag }}" \
-            -workflow-time "$WORKFLOW_TIME" \
-            -github-release-json "$RELEASE_JSON" \
-            -changelog-file "$CHANGELOG_FILE" \
-            >> "$GITHUB_OUTPUT"
-
-      - name: Generate manifest.json
-        id: generate-binaries-manifest
-        working-directory: _workflows
-        env:
-          CALLER_DIST: ../_caller/dist
-        run: |
-          MANIFEST_JSON=$(go run ./cmd/generate-manifest \
-            -asset-dir "${CALLER_DIST}" \
-            -repo-name "${{ github.event.repository.name }}" \
-            -org-name "${{ github.event.repository.owner.login }}" \
-            -tag "${{ inputs.tag }}" \
-            -released-at "${{ steps.release-meta.outputs.released_at }}" \
-            -base-url "${{ env.CDN_BASE_URL }}/${{ steps.s3-directory.outputs.S3_DIRECTORY }}")
-
-          # Debug output
-          echo "$MANIFEST_JSON"
-
-          # Write to GITHUB_OUTPUT for job output
-          {
-            echo "binaries_manifest<<EOF"
-            echo "$MANIFEST_JSON"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Output checksums for merging
-        id: output-checksums
-        working-directory: _caller
-        run: |
-          # Find the checksums file generated by GoReleaser
-          CHECKSUMS_FILE=$(ls dist/*checksums*.txt 2>/dev/null | head -1)
-          if [ -z "$CHECKSUMS_FILE" ]; then
-            echo "::error::No checksums file found"
-            exit 1
-          fi
-
-          echo "Found checksums file: $CHECKSUMS_FILE"
-
-          # Output checksums content for merging with Windows hashes in registry job
-          # Use randomized delimiter to prevent injection via filenames containing "EOF"
-          DELIM="CHECKSUMS_$(openssl rand -hex 8)"
-          {
-            echo "checksums<<${DELIM}"
-            cat "$CHECKSUMS_FILE"
-            echo "${DELIM}"
-          } >> "$GITHUB_OUTPUT"
+      - name: Upload binary handoff
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gw6-binaries-${{ github.run_attempt }}
+          path: _handoff/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
   goreleaser-windows:
     if: inputs.msi == true
@@ -742,9 +573,9 @@ jobs:
       GOTOOLCHAIN: local
     permissions:
       contents: read
-      id-token: write
     outputs:
-      windows_manifest: ${{ steps.generate-windows-manifest.outputs.windows_manifest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      handoff_sha256: ${{ steps.handoff.outputs.handoff_sha256 }}
     steps:
       - name: Checkout connector workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -753,6 +584,21 @@ jobs:
           repository: ConductorOne/github-workflows
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+
+      - name: Assert no signing identity
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
+              if (process.env[name] !== undefined) throw new Error('Unexpected identity provider')
+            }
+            let denied = false
+            try { await core.getIDToken('gw6-isolation-probe') }
+            catch (error) {
+              if (!error.message.includes('Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable')) throw error
+              denied = true
+            }
+            if (!denied) throw new Error('Build job obtained a signing identity')
 
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
@@ -784,18 +630,6 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: bash _workflows/scripts/verify-release-checkout.sh _caller
 
-      - name: Derive AWS role names
-        id: role-names
-        working-directory: _workflows
-        shell: bash
-        env:
-          REPO_OWNER: ${{ github.event.repository.owner.login }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GHA-Artifacts- \
-            --suffix "${REPO_OWNER}-${REPO_NAME}" \
-            --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
 
       - name: Check caller Go requirement
         shell: bash
@@ -842,11 +676,6 @@ jobs:
             "wxs_path=../_workflows/_generated/app.wxs" >> $env:GITHUB_OUTPUT
           }
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v2.6.6
-
       - name: Generate configs for Windows
         working-directory: _workflows
         shell: bash
@@ -859,19 +688,15 @@ jobs:
           WINDOWS_PRE_BUILD_SCRIPT: ${{ inputs.windows_pre_build_script }}
         run: |
           set -euo pipefail
-          export BUILD_STARTED_ON=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           # Generate GoReleaser config
           bash ./scripts/render-goreleaser-windows-config.sh "$WINDOWS_PRE_BUILD_SCRIPT" ../_caller | tee "_generated/.goreleaser.windows.yaml"
 
-          # Generate provenance predicate
-          envsubst < templates/.slsa-provenance-predicate-template.json.tmpl | tee "_generated/predicate.json"
 
       - name: Run GoReleaser for Windows
         working-directory: _caller
-        run: goreleaser release --clean --skip=publish --config ../_workflows/_generated/.goreleaser.windows.yaml
+        run: goreleaser release --clean --skip=publish,sign --config ../_workflows/_generated/.goreleaser.windows.yaml
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
           RELEASE_TAG: ${{ inputs.tag }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_PRO_KEY }}
@@ -890,144 +715,35 @@ jobs:
             Write-Host "✅ Flattened MSI directory structure"
           }
 
-      - name: Generate SLSA provenance for Windows artifacts
-        working-directory: _workflows
+      - name: Prepare Windows handoff
+        id: handoff
         shell: bash
         env:
-          CALLER_DIST: ../_caller/dist
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          python3 _workflows/scripts/release-handoff.py create --producer windows \
+            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist \
+            --target _handoff >> "$GITHUB_OUTPUT"
 
-          PROVENANCE_COUNT=0
-
-          # Find all downloadable archives (zip and msi files)
-          # MSI files are flattened to dist root by previous step
-          for artifact in "${CALLER_DIST}"/*.zip "${CALLER_DIST}"/*.msi; do
-            [ -f "$artifact" ] || continue
-            [[ "$artifact" == *checksums* ]] && continue
-
-            BASENAME=$(basename "$artifact")
-            echo "Generating provenance for: $BASENAME"
-            bash ./scripts/cosign-retry.sh attest-blob \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --predicate "_generated/predicate.json" \
-              --type slsaprovenance1 \
-              --bundle "${CALLER_DIST}/${BASENAME}.provenance.sigstore.json" \
-              "$artifact" > /dev/null
-            echo "✅ Created ${BASENAME}.provenance.sigstore.json"
-            ((PROVENANCE_COUNT++)) || true
-          done
-
-          echo "Generated provenance bundles: ${PROVENANCE_COUNT}"
-          if [ "$PROVENANCE_COUNT" -eq 0 ]; then
-            echo "::error::No provenance bundles were generated - this indicates a build problem"
-            exit 1
-          fi
-          ls "${CALLER_DIST}"/*.provenance.sigstore.json
-
-      - name: Sign SBOMs as attestation bundles
-        working-directory: _workflows
-        shell: bash
-        env:
-          CALLER_DIST: ../_caller/dist
-        run: |
-          set -euo pipefail
-
-          SIGNED_COUNT=0
-
-          # Require every Windows release artifact to have an SPDX SBOM.
-          # MSI files are flattened to dist root by the previous step.
-          for artifact in "${CALLER_DIST}"/*.zip "${CALLER_DIST}"/*.msi; do
-            [ -f "$artifact" ] || continue
-            [[ "$artifact" == *checksums* ]] && continue
-
-            SBOM="${artifact}.sbom.json"
-            if [ ! -f "$SBOM" ]; then
-              echo "::error::Missing SBOM for artifact: $(basename "$artifact") (expected: $SBOM)"
-              exit 1
-            fi
-
-            echo "Signing SBOM for: $(basename "$artifact")"
-            bash ./scripts/cosign-retry.sh attest-blob \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --predicate "$SBOM" \
-              --type https://spdx.dev/Document \
-              --bundle "${artifact}.sbom.sigstore.json" \
-              "$artifact" > /dev/null
-            echo "✅ Created $(basename "$artifact").sbom.sigstore.json"
-            ((SIGNED_COUNT++)) || true
-          done
-
-          echo "Generated SBOM bundles: ${SIGNED_COUNT}"
-          if [ "$SIGNED_COUNT" -eq 0 ]; then
-            echo "::error::No Windows SBOM bundles were generated - this indicates a build problem"
-            exit 1
-          fi
-          ls "${CALLER_DIST}"/*.sbom.sigstore.json
-
-      - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - name: Upload Windows handoff
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
-          aws-region: us-west-2
-
-      - name: Calculate S3 directory
-        id: s3-directory
-        shell: bash
-        run: |
-          ORG="${{ github.event.repository.owner.login }}"
-          REPO="${{ github.event.repository.name }}"
-          STORAGE_NAME="${{ inputs.release_storage_name }}"
-          TAG="${{ inputs.tag }}"
-          if [ -z "$STORAGE_NAME" ]; then
-            STORAGE_NAME="$REPO"
-          fi
-          echo "S3_DIRECTORY=releases/$ORG/$STORAGE_NAME/$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Windows artifacts to S3
-        working-directory: _workflows
-        shell: pwsh
-        env:
-          S3_BUCKET: ${{ env.S3_BUCKET }}
-          S3_DIRECTORY: ${{ steps.s3-directory.outputs.S3_DIRECTORY }}
-        run: |
-          ./scripts/upload-release-artifacts.ps1 `
-            -Bucket $env:S3_BUCKET `
-            -Directory $env:S3_DIRECTORY `
-            -BaseDir "../_caller/dist" `
-            -IncludeSbomDocuments
-
-      - name: Generate Windows manifest
-        id: generate-windows-manifest
-        working-directory: _workflows
-        shell: bash
-        env:
-          CDN_BASE_URL: ${{ env.CDN_BASE_URL }}
-          S3_DIRECTORY: ${{ steps.s3-directory.outputs.S3_DIRECTORY }}
-        run: |
-          # Use Go tool for type-safe manifest generation
-          MANIFEST=$(go run ./cmd/generate-windows-manifest \
-            -dist-dir "../_caller/dist" \
-            -cdn-base-url "$CDN_BASE_URL" \
-            -s3-directory "$S3_DIRECTORY")
-
-          echo "Windows manifest: $MANIFEST"
-          {
-            echo "windows_manifest<<MANIFEST_EOF"
-            echo "$MANIFEST"
-            echo "MANIFEST_EOF"
-          } >> "$GITHUB_OUTPUT"
+          name: gw6-windows-${{ github.run_attempt }}
+          path: _handoff/*
+          if-no-files-found: error
+          retention-days: 7
 
   goreleaser-docker:
     if: inputs.docker == true || inputs.lambda == true
     needs: [determine-workflows-ref, release-preflight]
     permissions:
-      id-token: write
       contents: read
     outputs:
-      images_manifest: ${{ steps.extract-images.outputs.images_manifest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      handoff_sha256: ${{ steps.handoff.outputs.handoff_sha256 }}
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
@@ -1039,6 +755,21 @@ jobs:
           repository: ConductorOne/github-workflows
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+
+      - name: Assert no signing identity
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
+              if (process.env[name] !== undefined) throw new Error('Unexpected identity provider')
+            }
+            let denied = false
+            try { await core.getIDToken('gw6-isolation-probe') }
+            catch (error) {
+              if (!error.message.includes('Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable')) throw error
+              denied = true
+            }
+            if (!denied) throw new Error('Build job obtained a signing identity')
 
       - name: Enforce runner CA trust
         uses: ./_workflows/.github/actions/ca-trust-guard
@@ -1066,24 +797,6 @@ jobs:
           EXPECTED_COMMIT: ${{ github.sha }}
         run: bash _workflows/scripts/verify-release-checkout.sh _caller
 
-      - name: Derive AWS role names
-        id: role-names
-        if: inputs.docker == true || inputs.lambda == true
-        working-directory: _workflows
-        shell: bash
-        env:
-          REPO_OWNER: ${{ github.event.repository.owner.login }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GHA-Artifacts- \
-            --suffix "${REPO_OWNER}-${REPO_NAME}" \
-            --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GitHubActionsECRPushRole- \
-            --suffix "${REPO_NAME}" \
-            --output-name ecr_push_role_name >> "$GITHUB_OUTPUT"
-
       - name: Check caller Go requirement
         env:
           EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
@@ -1091,88 +804,25 @@ jobs:
           LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
         run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _caller/go.mod _workflows/go.mod
 
-      - name: Install cosign
-        if: inputs.docker == true
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v2.6.6
-
-      - name: Generate configs for Docker OCI
-        if: inputs.docker == true
+      - name: Generate image build configs
         working-directory: _workflows
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
-          DOCKERFILE_PATH: ../_workflows/_generated/Dockerfile
-          DIST_DIR: dist/oci
-          PUBLIC_ECR_PUBLISH_TAG: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          # For provenance predicate template
-          WORKFLOWS_REF: ${{ needs.determine-workflows-ref.outputs.ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          # Custom Dockerfile template from caller repo (if provided)
           CUSTOM_DOCKERFILE_TEMPLATE: ${{ inputs.dockerfile_template }}
-          # Extra files to include in Docker build context (comma-separated)
-          DOCKER_EXTRA_FILES: ${{ inputs.docker_extra_files }}
         run: |
-          set -o pipefail
-          mkdir -p "${GENERATED_DIR}"
-          export BUILD_STARTED_ON=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          # Generate Dockerfile from custom template or default
-          if [ -n "${CUSTOM_DOCKERFILE_TEMPLATE}" ]; then
-            CUSTOM_PATH="../_caller/${CUSTOM_DOCKERFILE_TEMPLATE}"
-            if [ ! -f "${CUSTOM_PATH}" ]; then
-              echo "::error::Custom Dockerfile template not found: ${CUSTOM_DOCKERFILE_TEMPLATE}"
-              exit 1
-            fi
-            echo "Using custom Dockerfile template: ${CUSTOM_DOCKERFILE_TEMPLATE}"
-            envsubst '$REPO_NAME' < "${CUSTOM_PATH}" | tee "${GENERATED_DIR}/Dockerfile"
+          set -euo pipefail
+          mkdir -p "$GENERATED_DIR"
+          if [ -n "$CUSTOM_DOCKERFILE_TEMPLATE" ]; then
+            envsubst '$REPO_NAME' < "../_caller/$CUSTOM_DOCKERFILE_TEMPLATE" > "$GENERATED_DIR/Dockerfile"
           else
-            echo "Using default Dockerfile template"
-            envsubst '$REPO_NAME' < templates/.Dockerfile-template.tmpl | tee "${GENERATED_DIR}/Dockerfile"
+            envsubst '$REPO_NAME' < templates/.Dockerfile-template.tmpl > "$GENERATED_DIR/Dockerfile"
           fi
-
-          # Build EXTRA_FILES_BLOCK for goreleaser template substitution
-          # This will be empty string if no extra files, or the YAML block if specified
-          export EXTRA_FILES_BLOCK=""
-          if [ -n "${DOCKER_EXTRA_FILES}" ]; then
-            echo "Adding extra files to Docker build context: ${DOCKER_EXTRA_FILES}"
-            
-            # Validate files exist and build the YAML block
-            EXTRA_FILES_BLOCK="    extra_files:"$'\n'
-            IFS=',' read -ra FILES <<< "${DOCKER_EXTRA_FILES}"
-            for file in "${FILES[@]}"; do
-              file=$(echo "$file" | xargs)  # trim whitespace
-              if [ ! -e "../_caller/${file}" ]; then
-                echo "::error::Extra file/directory not found: ${file}"
-                exit 1
-              fi
-              EXTRA_FILES_BLOCK="${EXTRA_FILES_BLOCK}      - ${file}"$'\n'
-            done
-            export EXTRA_FILES_BLOCK
-          fi
-
-          # Generate goreleaser config with all substitutions
-          envsubst < templates/.goreleaser-docker-oci-template.yaml.tmpl | tee "${GENERATED_DIR}/.goreleaser.docker.yaml"
-
-          envsubst < templates/.slsa-provenance-predicate-template.json.tmpl | tee "${GENERATED_DIR}/predicate.json"
-
-      - name: Generate configs for Lambda
-        if: inputs.lambda == true
-        working-directory: _workflows
-        env:
-          REPO_NAME: ${{ github.event.repository.name }}
-          GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
-          DOCKERFILE_LAMBDA_PATH: ../_workflows/_generated/Dockerfile.lambda
-          DIST_DIR: dist/lambda
-        run: |
-          set -o pipefail
-          mkdir -p "${GENERATED_DIR}"
-          envsubst '$REPO_NAME' < templates/.Dockerfile-lambda-template.tmpl | tee "${GENERATED_DIR}/Dockerfile.lambda"
-          envsubst < templates/.goreleaser-docker-lambda-template.yaml.tmpl | tee "${GENERATED_DIR}/.goreleaser.lambda.yaml"
+          envsubst '$REPO_NAME' < templates/.Dockerfile-lambda-template.tmpl > "$GENERATED_DIR/Dockerfile.lambda"
+          DIST_DIR=dist/oci envsubst < templates/.goreleaser-docker-oci-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.docker.yaml"
+          DIST_DIR=dist/lambda envsubst < templates/.goreleaser-docker-lambda-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.lambda.yaml"
 
       - name: Set up QEMU
-        if: inputs.docker == true || inputs.lambda == true
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           cache-image: false
@@ -1180,8 +830,238 @@ jobs:
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
       - name: Set up Docker Buildx
-        if: inputs.docker == true || inputs.lambda == true
         run: bash _workflows/scripts/setup-release-buildx.sh
+
+      - name: Build image files without publishing
+        working-directory: _caller
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
+          PUBLIC_IMAGE: ${{ inputs.docker }}
+          LAMBDA_IMAGE: ${{ inputs.lambda }}
+          DOCKER_EXTRA_FILES: ${{ inputs.docker_extra_files }}
+        run: bash ../_workflows/scripts/build-release-images.sh
+
+      - name: Prepare image handoff
+        id: handoff
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          PUBLIC_IMAGE: ${{ inputs.docker }}
+          LAMBDA_IMAGE: ${{ inputs.lambda }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [ "$PUBLIC_IMAGE" = true ]; then options+=(--docker); fi
+          if [ "$LAMBDA_IMAGE" = true ]; then options+=(--lambda); fi
+          python3 _workflows/scripts/release-handoff.py create --producer docker \
+            --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _image-handoff \
+            --target _handoff "${options[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload image handoff
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gw6-docker-${{ github.run_attempt }}
+          path: _handoff/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release-manifest:
+    # Successful builds survive signer-only reruns within artifact retention.
+    if: ${{ !cancelled() && needs.goreleaser-binaries.result == 'success' && (needs.goreleaser-windows.result == 'success' || needs.goreleaser-windows.result == 'skipped') && (needs.goreleaser-docker.result == 'success' || needs.goreleaser-docker.result == 'skipped') }}
+    needs: [determine-workflows-ref, goreleaser-binaries, goreleaser-windows, goreleaser-docker]
+    outputs:
+      merged_manifest: ${{ steps.finalize.outputs.merged_manifest }}
+      manifest_url: ${{ steps.finalize.outputs.manifest_url }}
+      s3_directory: ${{ steps.release-meta.outputs.s3_directory }}
+      released_at: ${{ steps.release-meta.outputs.released_at }}
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      REPO_NAME: ${{ github.event.repository.name }}
+      REPO_OWNER: ${{ github.event.repository.owner.login }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      MSI_ENABLED: ${{ inputs.msi }}
+      PUBLIC_IMAGE: ${{ inputs.docker }}
+      LAMBDA_IMAGE: ${{ inputs.lambda }}
+      BREW_ENABLED: ${{ inputs.brew }}
+      VERIFIED_ROOT: ${{ github.workspace }}/_verified
+    steps:
+      - name: Checkout connector workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: _workflows
+          repository: ConductorOne/github-workflows
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Enforce runner CA trust
+        uses: ./_workflows/.github/actions/ca-trust-guard
+
+      - name: Validate artifact identities and recovery boundary
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          BINARIES_ID: ${{ needs.goreleaser-binaries.outputs.artifact_id }}
+          WINDOWS_ID: ${{ needs.goreleaser-windows.outputs.artifact_id }}
+          DOCKER_ID: ${{ needs.goreleaser-docker.outputs.artifact_id }}
+        with:
+          script: |
+            const {assertRecoverableAttempt} = require('./_workflows/scripts/release-recovery.cjs')
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
+            if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 20) throw new Error('Invalid recovery attempt')
+            for (let previous = 1; previous < attempt; previous++) {
+              const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
+                ...context.repo, run_id: context.runId, attempt_number: previous, per_page: 100
+              })
+              assertRecoverableAttempt(data, context.runId, previous)
+            }
+            const producers = [
+              ['binaries', process.env.BINARIES_ID, true],
+              ['windows', process.env.WINDOWS_ID, process.env.MSI_ENABLED === 'true'],
+              ['docker', process.env.DOCKER_ID, process.env.PUBLIC_IMAGE === 'true' || process.env.LAMBDA_IMAGE === 'true']
+            ]
+            const seen = new Set()
+            for (const [producer, id, enabled] of producers) {
+              if (!enabled) {
+                if (id) throw new Error('Disabled producer supplied an artifact')
+                continue
+              }
+              if (!/^[1-9][0-9]*$/.test(id || '') || !Number.isSafeInteger(Number(id)) || seen.has(id)) throw new Error('Missing or duplicate artifact id')
+              seen.add(id)
+              const {data} = await github.rest.actions.getArtifact({...context.repo, artifact_id: Number(id)})
+              const match = new RegExp(`^gw6-${producer}-([1-9][0-9]*)$`).exec(data.name)
+              if (!match || Number(match[1]) > attempt || data.expired ||
+                  data.workflow_run?.id !== context.runId || data.workflow_run?.head_sha !== context.sha) {
+                throw new Error('Artifact producer, originating attempt, run or commit mismatch')
+              }
+            }
+
+      - name: Download binary handoff without extraction
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.goreleaser-binaries.outputs.artifact_id }}
+          path: _raw/binaries
+          skip-decompress: true
+
+      - name: Download Windows handoff without extraction
+        if: inputs.msi == true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.goreleaser-windows.outputs.artifact_id }}
+          path: _raw/windows
+          skip-decompress: true
+
+      - name: Download image handoff without extraction
+        if: inputs.docker == true || inputs.lambda == true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.goreleaser-docker.outputs.artifact_id }}
+          path: _raw/docker
+          skip-decompress: true
+
+      - name: Verify complete handoffs before use
+        env:
+          BINARIES_SHA256: ${{ needs.goreleaser-binaries.outputs.handoff_sha256 }}
+          WINDOWS_SHA256: ${{ needs.goreleaser-windows.outputs.handoff_sha256 }}
+          DOCKER_SHA256: ${{ needs.goreleaser-docker.outputs.handoff_sha256 }}
+        run: bash _workflows/scripts/verify-handoff.sh
+
+      - name: Checkout caller repo as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: _caller
+          repository: ${{ github.event.repository.full_name }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify caller checkout matches release tag
+        id: verify-caller-checkout
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: bash _workflows/scripts/verify-release-checkout.sh _caller
+
+
+      - name: Install locked release tools
+        id: tools
+        timeout-minutes: 15
+        uses: ./_workflows/.github/actions/locked-tools
+        with:
+          tools: go
+
+      - name: Check workflows Go requirement
+        env:
+          EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
+          EXPECTED_LOCK_SHA256: ${{ steps.tools.outputs.lock_sha256 }}
+          LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
+        run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _workflows/go.mod
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+
+      - name: Assert signing identity is available
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) throw new Error('Missing signing identity provider')
+            const token = await core.getIDToken('gw6-isolation-probe')
+            core.setSecret(token)
+            if (!token) throw new Error('Empty signing identity')
+      - name: Derive AWS role names
+        id: role-names
+        working-directory: _workflows
+        run: |
+          set -euo pipefail
+          bash ./scripts/derive-iam-role-name.sh --prefix GHA-Artifacts- \
+            --suffix "${REPO_OWNER}-${REPO_NAME}" --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
+          bash ./scripts/derive-iam-role-name.sh --prefix GitHubActionsECRPushRole- \
+            --suffix "$REPO_NAME" --output-name ecr_push_role_name >> "$GITHUB_OUTPUT"
+
+      - name: Set trusted release metadata
+        id: release-meta
+        env:
+          STORAGE_NAME: ${{ inputs.release_storage_name }}
+        run: |
+          set -euo pipefail
+          echo "s3_directory=releases/$REPO_OWNER/${STORAGE_NAME:-$REPO_NAME}/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "released_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Generate predicates and sign verified archives
+        working-directory: _workflows
+        env:
+          RELEASE_INPUTS: ${{ toJSON(inputs) }}
+          VERIFIED_COMMIT: ${{ steps.verify-caller-checkout.outputs.commit_sha }}
+          WORKFLOW_COMMIT: ${{ job.workflow_sha }}
+        run: bash ./scripts/sign-release-files.sh
+
+      - name: Publication started
+        run: |
+          echo 'Publication started. On failure inspect Lambda ECR, Public ECR, S3, GitHub and Homebrew before recovery; never re-sign published bytes.'
+
+      - name: Configure Lambda ECR AWS credentials via OIDC
+        if: inputs.lambda == true
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: arn:aws:iam::168442440833:role/${{ steps.role-names.outputs.ecr_push_role_name }}
+          aws-region: us-west-2
+
+      - name: Login to Lambda ECR
+        if: inputs.lambda == true
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Publish verified Lambda image
+        if: inputs.lambda == true
+        working-directory: _workflows
+        run: bash ./scripts/push-release-image.sh lambda
 
       - name: Configure Public ECR AWS credentials via OIDC
         if: inputs.docker == true
@@ -1196,390 +1076,46 @@ jobs:
         with:
           registry-type: public
 
-      - name: Run GoReleaser for Docker OCI
-        if: inputs.docker == true
-        working-directory: _caller
-        run: goreleaser release --clean --config ../_workflows/_generated/.goreleaser.docker.yaml
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
-          COSIGN_EXPERIMENTAL: "1"
-
-      - name: Preflight and publish Public ECR release tags
+      - name: Publish sign promote and attest verified public image
         if: inputs.docker == true
         working-directory: _workflows
-        shell: bash
         env:
-          REPO_NAME: ${{ github.event.repository.name }}
-          RELEASE_TAG: ${{ inputs.tag }}
           CANDIDATE_TAG: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          VERSION="${RELEASE_TAG#v}"
-          go run ./cmd/publish-public-ecr-release-tags \
-            -repository-name "$REPO_NAME" \
-            -version-tag "$VERSION" \
-            -candidate-tag "$CANDIDATE_TAG" \
-            -digest-file "../_caller/dist/oci/${REPO_NAME}_${VERSION}_digests.txt"
+        run: bash ./scripts/push-release-image.sh public
 
-      - name: Configure Lambda ECR AWS credentials via OIDC
-        if: inputs.lambda == true
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
-        with:
-          role-to-assume: "arn:aws:iam::168442440833:role/${{ steps.role-names.outputs.ecr_push_role_name }}"
-          aws-region: us-west-2
-
-      - name: Login to Lambda ECR
-        if: inputs.lambda == true
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
-
-      - name: Run GoReleaser for Lambda
-        if: inputs.lambda == true
-        working-directory: _caller
-        run: goreleaser release --clean --config ../_workflows/_generated/.goreleaser.lambda.yaml
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
-
-      - name: Extract image digests from GoReleaser assets
-        id: extract-images
-        if: inputs.docker == true || inputs.lambda == true
-        working-directory: _workflows
-        env:
-          CALLER_DIST_OCI: ../_caller/dist/oci
-          CALLER_DIST_LAMBDA: ../_caller/dist/lambda
-        run: |
-          IMAGES_JSON=$(go run ./cmd/extract-images \
-            -include-public=${{ inputs.docker }} \
-            -include-lambda=${{ inputs.lambda }} \
-            -asset-dir "${CALLER_DIST_OCI}" \
-            -lambda-asset-dir "${CALLER_DIST_LAMBDA}" \
-            -repo-name "${{ github.event.repository.name }}" \
-            -tag "${{ inputs.tag }}")
-
-          # Debug output
-          echo "$IMAGES_JSON"
-
-          # Write to GITHUB_OUTPUT for job output
-          {
-            echo "images_manifest<<EOF"
-            echo "$IMAGES_JSON"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Generate SLSA provenance for images
-        if: inputs.docker == true
-        working-directory: _workflows
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          CALLER_DIST_OCI: ../_caller/dist/oci
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          VERSION="${RELEASE_TAG#v}"  # Remove 'v' prefix
-
-          # Read digests from the digest file
-          DIGEST_FILE="${CALLER_DIST_OCI}/${{ github.event.repository.name }}_${VERSION}_digests.txt"
-          if [ ! -f "$DIGEST_FILE" ]; then
-            echo "::warning::Digest file not found: $DIGEST_FILE"
-            exit 0
-          fi
-
-          # Attest each multi-arch index image (tagged with just version, not version-arch)
-          while IFS= read -r line || [ -n "$line" ]; do
-            [ -z "$line" ] && continue
-            DIGEST=$(echo "$line" | awk '{print $1}')
-            REF=$(echo "$line" | awk '{print $2}')
-
-            # Only attest multi-arch index images (tagged with just version)
-            if [[ "$REF" != *":${VERSION}" ]]; then
-              continue
-            fi
-
-            # Build the digest-pinned reference
-            if [[ "$DIGEST" != sha256:* ]]; then
-              DIGEST="sha256:${DIGEST}"
-            fi
-            IMAGE_BASE="${REF%:*}"
-            URI="${IMAGE_BASE}@${DIGEST}"
-
-            echo "Attesting image: $URI"
-            ./scripts/cosign-retry.sh attest \
-              --yes \
-              --fulcio-auth-flow=token --oidc-provider=github-actions \
-              --type https://slsa.dev/provenance/v1 \
-              --predicate "${GENERATED_DIR}/predicate.json" \
-              "$URI"
-            echo "✅ Attested $URI"
-          done < "$DIGEST_FILE"
-
-  publish-release-manifest:
-    # Release manifest publication: manifest + checksums + S3 upload.
-    # Require binaries to succeed; windows and docker may be skipped based on inputs.
-    # Each optional job must succeed if it ran — a failure means incomplete release artifacts.
-    # see: https://docs.github.com/en/actions/using-jobs/using-conditions-to-control-job-execution
-    if: ${{ !cancelled() && needs.goreleaser-binaries.result == 'success' && (needs.goreleaser-windows.result == 'success' || needs.goreleaser-windows.result == 'skipped') && (needs.goreleaser-docker.result == 'success' || needs.goreleaser-docker.result == 'skipped') }}
-    needs: [determine-workflows-ref, goreleaser-binaries, goreleaser-windows, goreleaser-docker]
-    outputs:
-      merged_manifest: ${{ steps.export-manifest.outputs.merged_manifest }}
-      manifest_url: ${{ steps.upload-manifest.outputs.manifest_url }}
-    permissions:
-      id-token: write
-      contents: read
-    runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Checkout connector workflows
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: _workflows
-          repository: ConductorOne/github-workflows
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-
-      - name: Enforce runner CA trust
-        uses: ./_workflows/.github/actions/ca-trust-guard
-
-      - name: Install locked release tools
-        id: tools
-        timeout-minutes: 15
-        uses: ./_workflows/.github/actions/locked-tools
-        with:
-          tools: go
-
-      - name: Derive AWS role names
-        id: role-names
-        working-directory: _workflows
-        shell: bash
-        env:
-          REPO_OWNER: ${{ github.event.repository.owner.login }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          bash ./scripts/derive-iam-role-name.sh \
-            --prefix GHA-Artifacts- \
-            --suffix "${REPO_OWNER}-${REPO_NAME}" \
-            --output-name gha_artifacts_role_name >> "$GITHUB_OUTPUT"
-
-      - name: Check workflows Go requirement
-        env:
-          EXPECTED_GO_VERSION: ${{ fromJSON(steps.tools.outputs.versions || '{}').go }}
-          EXPECTED_LOCK_SHA256: ${{ steps.tools.outputs.lock_sha256 }}
-          LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
-        run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _workflows/go.mod
-
-      - name: Merge binaries, Windows, and images manifests
-        working-directory: _workflows
-        env:
-          BINARIES_MANIFEST: ${{ needs.goreleaser-binaries.outputs.binaries_manifest }}
-          WINDOWS_MANIFEST: ${{ needs.goreleaser-windows.outputs.windows_manifest }}
-          IMAGES_MANIFEST: ${{ needs.goreleaser-docker.outputs.images_manifest }}
-          OUTPUT_DIR: _output
-        run: |
-          set -o pipefail
-          mkdir -p "${OUTPUT_DIR}"
-          go run ./cmd/merge-manifests \
-            -binaries-manifest "$BINARIES_MANIFEST" \
-            -windows-manifest "$WINDOWS_MANIFEST" \
-            -images-manifest "$IMAGES_MANIFEST" \
-            | tee "${OUTPUT_DIR}/manifest.json"
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v2.6.6
-
-      - name: Configure AWS credentials via OIDC
+      - name: Configure artifacts AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::025044153841:role/${{ steps.role-names.outputs.gha_artifacts_role_name }}
           aws-region: us-west-2
 
-      - name: Create unified checksums file
-        working-directory: _workflows/_output
+      - name: Finalize sign and upload manifest and artifacts
+        id: finalize
+        working-directory: _workflows
         env:
-          BINARIES_CHECKSUMS: ${{ needs.goreleaser-binaries.outputs.binaries_checksums }}
-          WINDOWS_MANIFEST: ${{ needs.goreleaser-windows.outputs.windows_manifest }}
-          REPO_NAME: ${{ github.event.repository.name }}
-          VERSION: ${{ inputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
+          S3_DIRECTORY: ${{ steps.release-meta.outputs.s3_directory }}
+          RELEASED_AT: ${{ steps.release-meta.outputs.released_at }}
+        run: bash ./scripts/finalize-release.sh
 
-          # Determine checksums filename (matches GoReleaser default pattern)
-          VERSION_NO_V="${VERSION#v}"
-          CHECKSUMS_FILE="${REPO_NAME}_${VERSION_NO_V}_checksums.txt"
-
-          # Start with binaries checksums
-          echo "Creating unified checksums file: $CHECKSUMS_FILE"
-          echo "$BINARIES_CHECKSUMS" > "./${CHECKSUMS_FILE}"
-
-          # Append Windows asset hashes from manifest
-          # Format: <sha256>  <filename>
-          if [ -n "$WINDOWS_MANIFEST" ] && [ "$WINDOWS_MANIFEST" != "{}" ]; then
-            echo "Appending Windows hashes..."
-            echo "$WINDOWS_MANIFEST" | jq -r 'to_entries[] | "\(.value.sha256)  \(.value.filename)"' >> "./${CHECKSUMS_FILE}"
-          fi
-
-          echo "Unified checksums file:"
-          cat "./${CHECKSUMS_FILE}"
-
-          # Sign the checksums file
-          echo "Signing checksums file..."
-          ../scripts/cosign-retry.sh sign-blob --yes "./${CHECKSUMS_FILE}" \
-            --fulcio-auth-flow=token --oidc-provider=github-actions \
-            --bundle "./${CHECKSUMS_FILE}.sigstore.json" \
-            --new-bundle-format
-
-          # Generate provenance predicate
-          PREDICATE_FILE="checksums-predicate.json"
-          cat > "$PREDICATE_FILE" << EOF
-          {
-            "buildDefinition": {
-              "buildType": "https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml",
-              "externalParameters": {
-                "repository": "${{ github.repository }}",
-                "tag": "${VERSION}"
-              }
-            },
-            "runDetails": {
-              "builder": {
-                "id": "https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@${{ needs.determine-workflows-ref.outputs.ref }}"
-              },
-              "metadata": {
-                "invocationId": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-              }
-            }
-          }
-          EOF
-
-          # Generate provenance for checksums
-          ../scripts/cosign-retry.sh attest-blob \
-            --yes \
-            --fulcio-auth-flow=token --oidc-provider=github-actions \
-            --predicate "$PREDICATE_FILE" \
-            --type slsaprovenance1 \
-            --bundle "./${CHECKSUMS_FILE}.provenance.sigstore.json" \
-            "./${CHECKSUMS_FILE}" > /dev/null
-          echo "✅ Checksums signed with provenance"
-
-      - name: Update manifest checksums hash
-        working-directory: _workflows/_output
+      - name: Publish GitHub release
+        working-directory: _workflows
         env:
-          REPO_NAME: ${{ github.event.repository.name }}
-          VERSION: ${{ inputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_BINARIES: ${{ github.workspace }}/_verified/binaries
+          GITHUB_RELEASE_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease }}
+        run: python3 ./scripts/publish-github-release.py
 
-          # The unified checksums file may differ from the binaries-only version
-          # (when Windows hashes were appended). Update the manifest to match.
-          VERSION_NO_V="${VERSION#v}"
-          CHECKSUMS_FILE="${REPO_NAME}_${VERSION_NO_V}_checksums.txt"
-
-          NEW_SHA=$(sha256sum "./${CHECKSUMS_FILE}" | awk '{print $1}')
-          NEW_SIZE=$(wc -c < "./${CHECKSUMS_FILE}" | tr -d ' ')
-
-          echo "Updating manifest checksums hash: ${NEW_SHA} (${NEW_SIZE} bytes)"
-          jq --arg sha "$NEW_SHA" --argjson size "$NEW_SIZE" \
-            'if .assets.checksums then .assets.checksums.sha256 = $sha | .assets.checksums.sizeBytes = $size else . end' \
-            manifest.json > manifest.tmp && mv manifest.tmp manifest.json
-
-      - name: Sign final manifest.json
-        working-directory: _workflows/_output
-        env: { COSIGN_EXPERIMENTAL: "1" }
-        shell: bash
-        run: |
-          set -euo pipefail
-          ../scripts/cosign-retry.sh sign-blob --yes "manifest.json" \
-            --fulcio-auth-flow=token --oidc-provider=github-actions \
-            --output-signature "manifest.json.sig" \
-            --output-certificate "manifest.json.cert" \
-            --bundle "manifest.json.sigstore.json"
-
-      - name: Export final manifest for registry API
-        id: export-manifest
-        working-directory: _workflows/_output
-        run: |
-          # Output the final merged+signed manifest as a job output
-          # so record-registry-api can use the exact same manifest.
-          echo "merged_manifest=$(cat manifest.json | jq -c .)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload checksums to S3
-        working-directory: _workflows/_output
+      # Owner-approved temporary token exception; always the last publishing step.
+      - name: Publish Homebrew formula
+        if: inputs.brew == true
+        working-directory: _workflows
         env:
-          BUCKET: ${{ env.S3_BUCKET }}
-          DIRECTORY: ${{ needs.goreleaser-binaries.outputs.s3_directory }}
-          REPO_NAME: ${{ github.event.repository.name }}
-          VERSION: ${{ inputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          VERSION_NO_V="${VERSION#v}"
-          CHECKSUMS_FILE="${REPO_NAME}_${VERSION_NO_V}_checksums.txt"
-
-          upload_checksum_file() {
-            local file="$1"
-            local content_type="$2"
-            ../scripts/s3-put-object-if-none-match.sh \
-              --bucket "$BUCKET" \
-              --key "${DIRECTORY}/${file}" \
-              --body "./${file}" \
-              --content-type "$content_type"
-          }
-
-          upload_checksum_file "${CHECKSUMS_FILE}" "text/plain"
-          upload_checksum_file "${CHECKSUMS_FILE}.sigstore.json" "application/json"
-          upload_checksum_file "${CHECKSUMS_FILE}.provenance.sigstore.json" "application/json"
-          echo "✅ Checksums file and signatures uploaded"
-
-      - name: Upload manifest.json to S3
-        id: upload-manifest
-        working-directory: _workflows/_output
-        shell: bash
-        run: |
-          set -euo pipefail
-          BUCKET="${{ env.S3_BUCKET }}"
-          DIRECTORY="${{ needs.goreleaser-binaries.outputs.s3_directory }}"
-          CDN_BASE="${{ env.CDN_BASE_URL }}"
-
-          # manifest.json is required
-          if [ ! -f "manifest.json" ]; then
-            echo "::error::manifest.json not found in $(pwd)"
-            exit 1
-          fi
-          ../scripts/s3-put-object-if-none-match.sh \
-            --bucket "$BUCKET" \
-            --key "$DIRECTORY/manifest.json" \
-            --body "manifest.json" \
-            --content-type "application/json"
-          MANIFEST_URL="$CDN_BASE/$DIRECTORY/manifest.json"
-          echo "manifest_url=$MANIFEST_URL" >> "$GITHUB_OUTPUT"
-          echo "✅ Manifest uploaded successfully: $MANIFEST_URL"
-
-          for required_file in manifest.json.sig manifest.json.cert manifest.json.sigstore.json; do
-            if [ ! -f "$required_file" ]; then
-              echo "::error::$required_file not found in $(pwd)"
-              exit 1
-            fi
-          done
-          ../scripts/s3-put-object-if-none-match.sh \
-            --bucket "$BUCKET" \
-            --key "$DIRECTORY/manifest.json.sig" \
-            --body "manifest.json.sig" \
-            --content-type "application/octet-stream"
-          ../scripts/s3-put-object-if-none-match.sh \
-            --bucket "$BUCKET" \
-            --key "$DIRECTORY/manifest.json.cert" \
-            --body "manifest.json.cert" \
-            --content-type "application/octet-stream"
-          ../scripts/s3-put-object-if-none-match.sh \
-            --bucket "$BUCKET" \
-            --key "$DIRECTORY/manifest.json.sigstore.json" \
-            --body "manifest.json.sigstore.json" \
-            --content-type "application/json"
+          GITHUB_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
+          HOMEBREW_TAP_REPO: conductorone/${{ needs.determine-workflows-ref.outputs.brew_tap }}
+          FORMULA_FILE: ${{ github.workspace }}/_verified/binaries/${{ github.event.repository.name }}.rb
+          FORMULA_PATH: Formula/${{ github.event.repository.name }}.rb
+          COMMIT_MESSAGE: Brew formula update for ${{ github.event.repository.name }} version ${{ inputs.tag }}
+        run: bash ./scripts/publish-homebrew-formula.sh
 
   # ================================================================
   # Registry API: record release after release manifest publication.
@@ -1588,7 +1124,7 @@ jobs:
   record-registry-api:
     # Use !cancelled() so the explicit needs.result check controls skipped-job behavior.
     if: ${{ !cancelled() && needs.goreleaser-binaries.result == 'success' && needs.publish-release-manifest.result == 'success' && needs.verify-release.result == 'success' }}
-    needs: [determine-workflows-ref, release-preflight, goreleaser-binaries, publish-release-manifest, verify-release]
+    needs: [determine-workflows-ref, goreleaser-binaries, publish-release-manifest, verify-release]
     permissions:
       id-token: write
       contents: read
@@ -1638,16 +1174,8 @@ jobs:
           LOCK_PATH: ${{ steps.tools.outputs.lock_path }}
         run: bash _workflows/.github/actions/locked-tools/verify-locked-go.sh module _workflows/go.mod
 
-      - name: Read connector documentation
-        id: read-docs
-        run: |
-          if [ -f "_connector/docs/connector.mdx" ]; then
-            echo "Found docs/connector.mdx"
-            echo "has_docs=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No docs/connector.mdx found"
-            echo "has_docs=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Stage confined connector metadata
+        run: python3 _workflows/scripts/stage-release-metadata.py _connector _workflows/_metadata
 
       - name: Get GitHub OIDC token for registry API
         id: registry-oidc
@@ -1668,23 +1196,24 @@ jobs:
         working-directory: _workflows
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          WORKFLOW_TIME: ${{ needs.publish-release-manifest.outputs.released_at }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/_release_metadata"
           RELEASE_JSON="$GITHUB_WORKSPACE/_release_metadata/github-release.json"
           CHANGELOG_FILE="$GITHUB_WORKSPACE/_release_metadata/changelog.md"
-          WORKFLOW_TIME="${{ needs.goreleaser-binaries.outputs.released_at }}"
           if [ -z "$WORKFLOW_TIME" ]; then
             WORKFLOW_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           fi
 
-          if ! gh api "repos/${{ github.repository }}/releases/tags/${{ inputs.tag }}" > "$RELEASE_JSON" 2>/dev/null; then
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RELEASE_JSON" 2>/dev/null; then
             echo '{}' > "$RELEASE_JSON"
           fi
 
           go run ./cmd/release-metadata \
             -repo-dir ../_connector \
-            -tag "${{ inputs.tag }}" \
+            -tag "$RELEASE_TAG" \
             -workflow-time "$WORKFLOW_TIME" \
             -github-release-json "$RELEASE_JSON" \
             -changelog-file "$CHANGELOG_FILE" \
@@ -1706,58 +1235,15 @@ jobs:
         working-directory: _workflows
         env:
           REGISTRY_API_TOKEN: ${{ steps.registry-oidc.outputs.token }}
-          RELEASED_AT: ${{ needs.goreleaser-binaries.outputs.released_at }}
-          EARLY_GITHUB_PRERELEASE: ${{ needs.release-preflight.outputs.github_prerelease }}
-        run: |
-          LATE_GITHUB_PRERELEASE="$(jq -r 'if (.prerelease | type) == "boolean" then (.prerelease | tostring) else "unknown" end' "$GITHUB_WORKSPACE/_release_metadata/github-release.json")"
-          ALLOW_AUTO_PROMOTION=false
-          if { [ "$EARLY_GITHUB_PRERELEASE" = false ] || [ "$EARLY_GITHUB_PRERELEASE" = absent ]; } && [ "$LATE_GITHUB_PRERELEASE" = false ]; then
-            ALLOW_AUTO_PROMOTION=true
-          elif [ "$EARLY_GITHUB_PRERELEASE" != true ] && [ "$LATE_GITHUB_PRERELEASE" != true ]; then
-            echo "::warning::GitHub pre-release status could not be verified; skipping automatic channel promotion"
-          fi
-
-          DOCS_FLAG=""
-          if [ "${{ steps.read-docs.outputs.has_docs }}" = "true" ]; then
-            DOCS_FLAG="-docs ../_connector/docs/connector.mdx"
-          fi
-
-          CHANGELOG_FLAG=""
-          if [ -s "${{ steps.release-meta.outputs.changelog_file }}" ]; then
-            CHANGELOG_FLAG="-changelog ${{ steps.release-meta.outputs.changelog_file }}"
-          fi
-
-          CONFIG_SCHEMA_FLAG=""
-          if [ -f "../_connector/config_schema.json" ]; then
-            CONFIG_SCHEMA_FLAG="-config-schema ../_connector/config_schema.json"
-          fi
-
-          CAPABILITIES_FLAG=""
-          if [ -f "../_connector/baton_capabilities.json" ]; then
-            CAPABILITIES_FLAG="-capabilities ../_connector/baton_capabilities.json"
-          fi
-
-          RELEASED_AT_FLAG=""
-          if [ -n "$RELEASED_AT" ]; then
-            RELEASED_AT_FLAG="-released-at $RELEASED_AT"
-          fi
-
-          go run ./cmd/record-release \
-            -manifest _output/manifest.json \
-            -manifest-url "${{ needs.publish-release-manifest.outputs.manifest_url }}" \
-            -org "${{ github.event.repository.owner.login }}" \
-            -name "${{ github.event.repository.name }}" \
-            -version "${{ inputs.tag }}" \
-            -repository-url "https://github.com/${{ github.repository }}" \
-            -commit-sha "${{ steps.verify-connector-checkout.outputs.commit_sha }}" \
-            -workflow-run-id "${{ github.run_id }}" \
-            -registry-url "https://dist.conductorone.com" \
-            -allow-auto-promotion="$ALLOW_AUTO_PROMOTION" \
-            $DOCS_FLAG \
-            $CHANGELOG_FLAG \
-            $CONFIG_SCHEMA_FLAG \
-            $CAPABILITIES_FLAG \
-            $RELEASED_AT_FLAG
+          RELEASED_AT: ${{ needs.publish-release-manifest.outputs.released_at }}
+          EARLY_GITHUB_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease }}
+          MANIFEST_URL: ${{ needs.publish-release-manifest.outputs.manifest_url }}
+          REPO_OWNER: ${{ github.event.repository.owner.login }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          VERIFIED_COMMIT: ${{ steps.verify-connector-checkout.outputs.commit_sha }}
+          CHANGELOG_FILE: ${{ steps.release-meta.outputs.changelog_file }}
+        run: bash ./scripts/record-verified-release.sh
 
   verify-release:
     # Verify release artifacts and attestations before recording the release.

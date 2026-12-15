@@ -40,44 +40,5 @@ sboms:
     artifacts: installer
     ids:
       - windows-msi
-signs:
-  - id: cosign-archives
-    output: true
-    cmd: bash
-    artifacts: archive
-    ids:
-      - windows-archive
-    signature: "{{ .Env.artifact }}.sigstore.json"
-    args:
-      - "../_workflows/scripts/run-once.sh"
-      - "cosign"
-      - "sign-blob"
-      - "--yes"
-      - "--fulcio-auth-flow=token"
-      - "--oidc-provider=github-actions"
-      - "--bundle={{ .Env.signature }}"
-      - "--new-bundle-format"
-      - "{{ .Env.artifact }}"
-    env:
-      - COSIGN_EXPERIMENTAL=1
-  - id: cosign-msi
-    output: true
-    cmd: bash
-    artifacts: installer
-    ids:
-      - windows-msi
-    signature: "{{ .Env.artifact }}.sigstore.json"
-    args:
-      - "../_workflows/scripts/run-once.sh"
-      - "cosign"
-      - "sign-blob"
-      - "--yes"
-      - "--fulcio-auth-flow=token"
-      - "--oidc-provider=github-actions"
-      - "--bundle={{ .Env.signature }}"
-      - "--new-bundle-format"
-      - "{{ .Env.artifact }}"
-    env:
-      - COSIGN_EXPERIMENTAL=1
 changelog:
   disable: true

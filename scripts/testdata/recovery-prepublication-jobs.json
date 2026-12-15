@@ -1,0 +1,910 @@
+{
+  "source": "https://api.github.com/repos/ConductorOne/baton-github-test/actions/runs/49573498716/attempts/1/jobs?per_page=100",
+  "workflow_sha": "64b2c9547d4519f74aadd7f8f045381dea715444",
+  "sanitization": "Projection to recovery protocol fields only; run_id replaced with 123, job IDs with 1..11. Actual names, numbering, statuses, conclusions and run_attempt retained.",
+  "response": {
+    "total_count": 11,
+    "jobs": [
+      {
+        "id": 1,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "handoff-fixtures",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Refuse tampered mismatched and false-field handoffs",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / validate-inputs",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate release tag",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate dockerfile_template requires lambda=false",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate release_storage_name has safe path segment",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate docker_extra_files requires dockerfile_template",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate GORELEASER_PRO_KEY when msi enabled",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 16,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 17,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / determine-workflows-ref",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout pinned connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate release workflow ref",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate dockerfile_template has safe path",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate docker_extra_files have safe paths",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate msi_wxs_path has no path traversal",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Validate windows_pre_build_script has safe path",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Normalize release options",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Capture GitHub Release pre-release setting",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout pinned connector workflows",
+            "number": 20,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 21,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / release-preflight",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Assert no signing identity",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install locked release tools",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Checkout caller repo",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Verify caller checkout matches release tag",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check caller Go requirement",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Verify generated source and module hygiene",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check for known vulnerabilities",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 20,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 21,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / goreleaser-windows",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Assert no signing identity",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install locked release tools",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enable Git long paths",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout caller repo",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify caller checkout matches release tag",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check caller Go requirement",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Generate or locate WXS file",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Generate configs for Windows",
+            "number": 11,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run GoReleaser for Windows",
+            "number": 12,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Flatten MSI directory structure",
+            "number": 13,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare Windows handoff",
+            "number": 14,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload Windows handoff",
+            "number": 15,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout caller repo",
+            "number": 28,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Install locked release tools",
+            "number": 29,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 30,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 31,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 6,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / goreleaser-binaries",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Assert no signing identity",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install locked release tools",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout caller repo",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify caller checkout matches release tag",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check caller Go requirement",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Generate configs for binaries",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Import Keychain Certs",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run GoReleaser",
+            "number": 11,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify binary module version",
+            "number": 12,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare binary handoff",
+            "number": 13,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload binary handoff",
+            "number": 14,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Import Keychain Certs",
+            "number": 25,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout caller repo",
+            "number": 26,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Install locked release tools",
+            "number": 27,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 28,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 29,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / goreleaser-docker",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Assert no signing identity",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install locked release tools",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout caller repo",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify caller checkout matches release tag",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check caller Go requirement",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Generate image build configs",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up QEMU",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Docker Buildx",
+            "number": 11,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build image files without publishing",
+            "number": 12,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare image handoff",
+            "number": 13,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload image handoff",
+            "number": 14,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up QEMU",
+            "number": 25,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout caller repo",
+            "number": 26,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Install locked release tools",
+            "number": 27,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 28,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 29,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 8,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / publish-release-manifest",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout connector workflows",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enforce runner CA trust",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate artifact identities and recovery boundary",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Download binary handoff without extraction",
+            "number": 5,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Download Windows handoff without extraction",
+            "number": 6,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Download image handoff without extraction",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify complete handoffs before use",
+            "number": 8,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Checkout caller repo as data",
+            "number": 9,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify caller checkout matches release tag",
+            "number": 10,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install locked release tools",
+            "number": 11,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check workflows Go requirement",
+            "number": 12,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install cosign",
+            "number": 13,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Assert signing identity is available",
+            "number": 14,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Derive AWS role names",
+            "number": 15,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set trusted release metadata",
+            "number": 16,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Generate predicates and sign verified archives",
+            "number": 17,
+            "status": "completed",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Publication started",
+            "number": 18,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Configure Lambda ECR AWS credentials via OIDC",
+            "number": 19,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Login to Lambda ECR",
+            "number": 20,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Publish verified Lambda image",
+            "number": 21,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Configure Public ECR AWS credentials via OIDC",
+            "number": 22,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Login to Public ECR",
+            "number": 23,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Publish sign promote and attest verified public image",
+            "number": 24,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Configure artifacts AWS credentials via OIDC",
+            "number": 25,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Finalize sign and upload manifest and artifacts",
+            "number": 26,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Publish GitHub release",
+            "number": 27,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Publish Homebrew formula",
+            "number": 28,
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Install locked release tools",
+            "number": 54,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout caller repo as data",
+            "number": 55,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Checkout connector workflows",
+            "number": 56,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 57,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 9,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / verify-release",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      },
+      {
+        "id": 10,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / notify-release-failure",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "number": 1,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Collect failure annotations",
+            "number": 2,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Send Datadog event on failure",
+            "number": 3,
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "number": 4,
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 11,
+        "run_id": 123,
+        "run_attempt": 1,
+        "name": "release / record-registry-api",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  }
+}

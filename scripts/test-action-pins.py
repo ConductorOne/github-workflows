@@ -30,11 +30,11 @@ DOWNLOAD = re.compile(
     r"(?<![\w-])gh(?:\.exe)?\b[^\n;&|]*\brelease\b[^\n;&|]*\bdownload\b", re.IGNORECASE
 )
 # Non-installing API read only: captures the existing release's prerelease flag.
-# Reviewed command: release-preflight / Capture GitHub Release pre-release setting.
+# Reviewed command: determine-workflows-ref / Capture GitHub Release pre-release setting.
 # Each entry must record whether it is an API read or a verified tool download.
 # No tool-download exceptions exist. New tools need a digest checked before use.
 REVIEWED_DOWNLOADS = {
-    (".github/workflows/release.yaml", "release-preflight", "github-release"):
+    (".github/workflows/release.yaml", "determine-workflows-ref", "github-release"):
         "23d288bdcc91f357678c0a1855a438cafeb28ae5c12899bed0abe8a49738b074",
 }
 
