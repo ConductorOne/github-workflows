@@ -195,13 +195,14 @@ def image_descriptor(path, public):
         if len(manifests) != 1:
             raise ValueError("expected one Lambda image")
         manifest = manifests[0]
-        config = load_json(read(manifest["Config"]))
+        config_raw = read(manifest["Config"])
+        config = load_json(config_raw)
         if config["os"] != "linux" or config["architecture"] != "arm64":
             raise ValueError("Lambda must be linux/arm64")
         for layer in manifest["Layers"]:
             if not members[layer].isfile():
                 raise ValueError("invalid Lambda layer")
-        return None
+        return "sha256:" + hashlib.sha256(config_raw).hexdigest()
 
 
 def create(args):
@@ -229,8 +230,9 @@ def create(args):
     print("handoff_sha256=" + hashlib.sha256(raw).hexdigest())
 
 
-def verify(args):
-    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+def verify(args, expected=None):
+    if expected is None:
+        expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
     raw_dir, target = Path(args.source), Path(args.target)
     files = list(raw_dir.iterdir())
     if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
@@ -279,15 +281,41 @@ def verify(args):
         for name in sorted(expected):
             with archive.open(name) as source, (target / name).open("xb") as dest:
                 shutil.copyfileobj(source, dest)
-    for name in ("public.oci.tar", "lambda.docker.tar"):
-        if name in expected:
-            image_descriptor(target / name, name == "public.oci.tar")
+    return {name: image_descriptor(target / name, name == "public.oci.tar")
+            for name in ("public.oci.tar", "lambda.docker.tar") if name in expected}
+
+
+def verify_all(args):
+    # Options and digests come from trusted workflow inputs/needs, not build data.
+    options = {}
+    for name, variable in (("brew", "BREW_ENABLED"), ("msi", "MSI_ENABLED"),
+                           ("docker", "PUBLIC_IMAGE"), ("lambda_", "LAMBDA_IMAGE")):
+        value = os.environ[variable]
+        if value not in ("true", "false"):
+            raise ValueError("invalid release option: " + variable)
+        options[name] = value == "true"
+    producers = ["binaries"] + (["windows"] if options["msi"] else []) + (
+        ["docker"] if options["docker"] or options["lambda_"] else [])
+    expected = {producer: inventory(producer, args.repo, args.tag, options["brew"],
+                                    options["docker"], options["lambda_"]) for producer in producers}
+    source, target = Path(args.source), Path(args.target)
+    if {path.name for path in source.iterdir()} != set(expected):
+        raise ValueError("raw artifact producers differ from enabled inventory")
+    target.mkdir(exist_ok=False)
+    descriptors = {}
+    for producer, names in expected.items():
+        current = argparse.Namespace(producer=producer, source=str(source / producer),
+                                     target=str(target / producer), sha256=os.environ[producer.upper() + "_SHA256"])
+        descriptors.update(verify(current, names))
+    # This result is generated only by trusted verification after ALL handoffs
+    # pass; producer ZIPs cannot supply or overwrite it.
+    (target / "image-descriptors.json").write_text(json.dumps(descriptors, sort_keys=True))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("create", "verify"))
-    parser.add_argument("--producer", choices=("binaries", "windows", "docker"), required=True)
+    parser.add_argument("mode", choices=("create", "verify", "verify-all"))
+    parser.add_argument("--producer", choices=("binaries", "windows", "docker"))
     parser.add_argument("--repo", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--source", required=True)
@@ -297,7 +325,9 @@ def main():
         parser.add_argument("--" + option, dest=option + ("_" if option == "lambda" else ""), action="store_true")
     args = parser.parse_args()
     try:
-        (create if args.mode == "create" else verify)(args)
+        if args.mode != "verify-all" and args.producer is None:
+            raise ValueError("--producer is required for create/verify")
+        {"create": create, "verify": verify, "verify-all": verify_all}[args.mode](args)
     except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, tarfile.TarError) as error:
         parser.exit(1, f"handoff refused: {error}\n")
 

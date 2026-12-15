@@ -4,9 +4,13 @@ import copy
 import hashlib
 import io
 import json
+import itertools
+import os
 from pathlib import Path
 import runpy
 import stat
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -254,6 +258,83 @@ class HandoffTests(unittest.TestCase):
                    for name, data in sorted(files.items())]
         with self.assertRaisesRegex(ValueError, "SPDX SBOM"):
             self.invoke(args, files, listing)
+
+    def lambda_image_fixture(self):
+        path = self.root / 'lambda.docker.tar'
+        config = b'{"os":"linux","architecture":"arm64","config":{"Entrypoint":["/example","lambda"]}}'
+        files = {'config.json': config, 'layer.tar': b'layer',
+                 'manifest.json': json.dumps([{'Config': 'config.json', 'Layers': ['layer.tar']}]).encode()}
+        with tarfile.open(path, 'w') as archive:
+            for name, raw in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(raw)
+                archive.addfile(member, io.BytesIO(raw))
+        return path, 'sha256:' + hashlib.sha256(config).hexdigest()
+
+    def all_fixture(self, brew=False, msi=False, docker=False, lambda_=False):
+        raw_root = self.root / '_raw'
+        raw_root.mkdir()
+        env = {**os.environ, 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
+               'VERIFIED_ROOT': str(self.root / 'verified'),
+               **{key: str(value).lower() for key, value in (
+                   ('BREW_ENABLED', brew), ('MSI_ENABLED', msi), ('PUBLIC_IMAGE', docker), ('LAMBDA_IMAGE', lambda_))}}
+        descriptors = {}
+        producers = ['binaries'] + (['windows'] if msi else []) + (['docker'] if docker or lambda_ else [])
+        for producer in producers:
+            args, files, _ = self.fixture(producer, brew=brew, docker=docker, lambda_=lambda_)
+            for name, enabled, fixture in (('public.oci.tar', docker, self.public_image_fixture),
+                                            ('lambda.docker.tar', lambda_, self.lambda_image_fixture)):
+                if producer == 'docker' and enabled:
+                    path, descriptor = fixture()
+                    files[name] = path.read_bytes()
+                    descriptors[name] = descriptor
+            listing = [{'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+                       for name, data in sorted(files.items())]
+            raw = json.dumps(listing).encode()
+            directory = raw_root / producer
+            directory.mkdir()
+            with zipfile.ZipFile(directory / 'artifact.zip', 'w') as archive:
+                for name, data in {**files, 'handoff.json': raw}.items():
+                    archive.writestr(name, data)
+            env[producer.upper() + '_SHA256'] = hashlib.sha256(raw).hexdigest()
+        return env, descriptors
+
+    def run_all(self, env):
+        return subprocess.run(['bash', str(Path(__file__).with_name('verify-handoff.sh').resolve())],
+                              cwd=self.root, env=env, capture_output=True, text=True)
+
+    def test_verify_all_enabled_inventory_and_trusted_descriptors(self):
+        for options in itertools.product((False, True), repeat=4):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
+                self.root = Path(temporary)
+                env, descriptors = self.all_fixture(*options)
+                result = self.run_all(env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                target = Path(env['VERIFIED_ROOT'])
+                self.assertEqual(json.loads((target / 'image-descriptors.json').read_text()), descriptors)
+                expected = {'binaries', 'image-descriptors.json'} | ({'windows'} if options[1] else set()) | (
+                    {'docker'} if options[2] or options[3] else set())
+                self.assertEqual({p.name for p in target.iterdir()}, expected)
+                for producer in expected - {'image-descriptors.json'}:
+                    names = inventory(producer, 'example', 'v1.2.3', options[0], options[2], options[3])
+                    self.assertEqual({p.name for p in (target / producer).iterdir()}, names)
+
+    def test_verify_all_never_emits_trusted_result_on_partial_or_invalid_handoffs(self):
+        mutations = {
+            'bad later hash': lambda env: env.update(WINDOWS_SHA256='0' * 64),
+            'disabled extra producer': lambda env: (self.root / '_raw/extra').mkdir(),
+            'missing enabled producer': lambda env: env.update(PUBLIC_IMAGE='true'),
+            'malformed option': lambda env: env.update(MSI_ENABLED='yes'),
+            'missing hash': lambda env: env.pop('WINDOWS_SHA256'),
+        }
+        for name, mutation in mutations.items():
+            with self.subTest(mutation=name), tempfile.TemporaryDirectory() as temporary:
+                self.root = Path(temporary)
+                env, _ = self.all_fixture(msi=True)
+                mutation(env)
+                result = self.run_all(env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((Path(env['VERIFIED_ROOT']) / 'image-descriptors.json').exists())
 
     def test_real_create_then_raw_download(self):
         args, files, listing = self.fixture(brew=True)

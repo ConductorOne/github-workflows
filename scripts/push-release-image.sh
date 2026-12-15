@@ -4,7 +4,10 @@ set -euo pipefail
 kind="${1:?public or lambda}"
 version="${RELEASE_TAG#v}"
 mkdir -p _output/images
+# Only verify-all writes this trusted result, outside every producer directory.
+descriptor_file="$VERIFIED_ROOT/image-descriptors.json"
 if [[ "$kind" == lambda ]]; then
+  config_digest="$(jq -er '."lambda.docker.tar" | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$descriptor_file")"
   ref="168442440833.dkr.ecr.us-west-2.amazonaws.com/$REPO_NAME:$version-arm64"
   # Do not replace an already published private version, even on a manual rerun.
   existing="$(aws ecr describe-images --repository-name "$REPO_NAME" --image-ids "imageTag=$version-arm64" 2> _output/lambda-lookup.err)" || {
@@ -19,13 +22,6 @@ if [[ "$kind" == lambda ]]; then
   skopeo inspect --authfile "$HOME/.docker/config.json" --raw "docker://$ref" > _output/images/lambda.registry-manifest.json
   registry="$(sha256sum _output/images/lambda.registry-manifest.json | cut -d' ' -f1)"
   [[ "$pushed" == "sha256:$registry" ]]
-  config_digest="$(python3 - "$VERIFIED_ROOT/docker/lambda.docker.tar" <<'PY'
-import hashlib, json, sys, tarfile
-with tarfile.open(sys.argv[1]) as archive:
-    manifest = json.load(archive.extractfile("manifest.json"))[0]
-    print("sha256:" + hashlib.sha256(archive.extractfile(manifest["Config"]).read()).hexdigest())
-PY
-)"
   jq -e --arg config "$config_digest" '
     .schemaVersion == 2 and
     .mediaType == "application/vnd.docker.distribution.manifest.v2+json" and
@@ -39,12 +35,7 @@ PY
   printf '%s  %s\n' "$pushed" "$ref" > "_output/images/${REPO_NAME}_${version}_lambda_digests.txt"
 elif [[ "$kind" == public ]]; then
   ref="public.ecr.aws/conductorone/$REPO_NAME:$CANDIDATE_TAG"
-  expected="$(python3 - "$VERIFIED_ROOT/docker/public.oci.tar" <<'PY'
-import runpy, sys
-module = runpy.run_path('scripts/release-handoff.py')
-print(module['image_descriptor'](sys.argv[1], True))
-PY
-)"
+  expected="$(jq -er '."public.oci.tar" | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$descriptor_file")"
   skopeo copy --all --preserve-digests --authfile "$HOME/.docker/config.json" \
     --digestfile _output/images/public.digest \
     "oci-archive:$VERIFIED_ROOT/docker/public.oci.tar" "docker://$ref"

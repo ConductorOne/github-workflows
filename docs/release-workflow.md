@@ -98,7 +98,8 @@ The list contains only `name`, `sha256`, and `size` for each file. The signer
 binds distinct ids to the current run/commit, expected producer and an attempt
 no later than its own. Disabled producers cannot supply an id.
 
-Downloads skip decompression. `scripts/verify-handoff.sh` rejects unsafe paths,
+Downloads skip decompression. `scripts/verify-handoff.sh` runs the Python
+`verify-all` mode, deriving the enabled producer inventory once. It rejects unsafe paths,
 duplicates, links, special entries, extra declarations and missing files
 (including omissions from both payload and list), checks every size/digest,
 and requires the exact set derived from trusted repository/tag/inputs.
@@ -113,6 +114,11 @@ OCI-artifact statements have empty subjects because the OCI manifest subject
 binds their layers. Ordinary image layers do not satisfy this requirement.
 Archive SPDX documents must name their archive. Both archive and image SBOMs
 remain **untrusted build claims**, not proof that dependencies are safe.
+Only after every enabled handoff passes, verification writes
+`_verified/image-descriptors.json` outside the producer directories. Publication
+reuses its trusted public index and Lambda config digests instead of parsing
+the image archives again; pushed/registry digest comparisons and public
+`--preserve-digests` remain mandatory. Producer ZIPs cannot provide this result.
 
 ### publish-release-manifest (signing and publishing)
 
@@ -376,7 +382,14 @@ Before `Publication started`, re-run **failed jobs only**: successful builds'
 artifact ids remain reusable within retention. After that marker a person
 must inspect Lambda ECR, Public ECR (version, candidate, latest, signatures
 and attestations), S3, GitHub and Homebrew first; never re-sign published
-bytes. The signer rejects a rerun if any earlier attempt passed the marker.
+bytes. The signer rejects a rerun unless every earlier attempt has a complete,
+settled job list and either an explicit skipped signer with no steps or a
+failed signer with the complete expected workflow step inventory, a failure
+before the marker, and every publication step explicitly skipped. Missing
+signers, steps or terminal runner records, truncated/malformed history,
+cancelled signers, and unknown publication status all fail closed. An HTTP
+error also refuses recovery. The distinct `Publication started` step remains
+the boundary; success there always blocks recovery.
 There is no automatic release rerun. A fresh run is not permission to bypass
 this recovery rule.
 

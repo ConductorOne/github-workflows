@@ -2,9 +2,10 @@
 # Verified files are data, never shell/configuration. Run from the pinned workflow tree.
 set -euo pipefail
 : "${VERIFIED_ROOT:?}" "${RELEASE_INPUTS:?}" "${VERIFIED_COMMIT:?}" "${WORKFLOW_COMMIT:?}"
-mkdir -p _output/predicates
+mkdir -p _output/predicates _output/bin
+go build -o _output/bin/release-provenance ./cmd/release-provenance
 for producer in binaries windows docker checksums; do
-  go run ./cmd/release-provenance -producer "$producer" > "_output/predicates/$producer.json"
+  _output/bin/release-provenance -producer "$producer" > "_output/predicates/$producer.json"
 done
 for producer in binaries windows; do
   if [[ "$producer" == windows && "$MSI_ENABLED" != true ]]; then continue; fi

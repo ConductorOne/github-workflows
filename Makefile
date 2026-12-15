@@ -31,6 +31,7 @@ test-scripts:
 	python3 scripts/test-release-handoff.py
 	python3 scripts/test-build-release-images.py
 	python3 scripts/test-release-boundary.py
+	python3 scripts/test-sign-release-files.py
 	python3 scripts/test-release-publication.py
 	python3 scripts/test-release-tag.py
 	python3 scripts/test-check-image-locks.py

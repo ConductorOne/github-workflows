@@ -30,6 +30,8 @@ class PublicationTests(unittest.TestCase):
                         'config': {'mediaType': 'application/vnd.docker.container.image.v1+json',
                                    'digest': 'sha256:' + hashlib.sha256(config).hexdigest()},
                         'layers': [{'mediaType': 'application/vnd.docker.image.rootfs.diff.tar.gzip'}]}
+            descriptor_file = root / 'verified/image-descriptors.json'
+            descriptor_file.write_text(json.dumps({'lambda.docker.tar': registry['config']['digest']}))
             bin_ = root / 'bin'
             bin_.mkdir()
             (bin_ / 'aws').write_text('''#!/usr/bin/env python3
@@ -72,6 +74,75 @@ else:
             before = (root / 'calls').read_text()
             self.assertNotEqual(invoke(registry, EXISTING='true').returncode, 0)
             self.assertEqual((root / 'calls').read_text(), before, 'existing version must fail before any push')
+            for document in ({}, {'lambda.docker.tar': 'wrong'}, {'lambda.docker.tar': None}):
+                descriptor_file.write_text(json.dumps(document))
+                self.assertNotEqual(invoke(registry).returncode, 0)
+                self.assertEqual((root / 'calls').read_text(), before, 'invalid trusted descriptor must fail before publication')
+            descriptor_file.unlink()
+            self.assertNotEqual(invoke(registry).returncode, 0)
+            self.assertEqual((root / 'calls').read_text(), before)
+
+    def test_public_push_reuses_verified_index_and_compares_pushed_and_registry_digests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            verified = root / 'verified/docker'
+            verified.mkdir(parents=True)
+            # Deliberately not parseable: this boundary consumes the verifier's
+            # trusted result rather than reopening and revalidating an OCI tar.
+            (verified / 'public.oci.tar').write_bytes(b'already verified fixture')
+            manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
+            expected = 'sha256:' + hashlib.sha256(manifest).hexdigest()
+            descriptor_file = root / 'verified/image-descriptors.json'
+            descriptor_file.write_text(json.dumps({'public.oci.tar': expected}))
+            (root / 'manifest').write_bytes(manifest)
+            (root / 'scripts').mkdir()
+            (root / 'scripts/run-once.sh').symlink_to(ROOT / 'scripts/run-once.sh')
+            (root / 'scripts/cosign-errors.sh').symlink_to(ROOT / 'scripts/cosign-errors.sh')
+            bin_ = root / 'bin'
+            bin_.mkdir()
+            (bin_ / 'skopeo').write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+with open(os.environ["CALLS"], "a") as log: log.write(json.dumps(args) + "\\n")
+if args[0] == "copy":
+    assert "--all" in args and "--preserve-digests" in args
+    assert "oci-archive:" + os.environ["VERIFIED_ROOT"] + "/docker/public.oci.tar" in args
+    pathlib.Path(args[args.index("--digestfile") + 1]).write_text(os.environ["PUSHED"])
+else:
+    assert args[0] == "inspect" and "--raw" in args
+    sys.stdout.buffer.write(pathlib.Path(os.environ["MANIFEST"]).read_bytes())
+''')
+            for name in ('cosign', 'go'):
+                (bin_ / name).write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PUBLISH_CALLS"\n')
+            for path in bin_.iterdir():
+                path.chmod(0o755)
+            env = {**os.environ, 'PATH': str(bin_) + os.pathsep + os.environ['PATH'],
+                   'VERIFIED_ROOT': str(root / 'verified'), 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
+                   'CANDIDATE_TAG': 'release-candidate-123-1', 'PUSHED': expected,
+                   'MANIFEST': str(root / 'manifest'), 'CALLS': str(root / 'calls'),
+                   'PUBLISH_CALLS': str(root / 'publish-calls')}
+            def invoke(**extra):
+                return subprocess.run(['bash', str(ROOT / 'scripts/push-release-image.sh'), 'public'],
+                                      cwd=root, env={**env, **extra}, capture_output=True)
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            published = (root / 'publish-calls').read_text()
+            self.assertIn('sign --yes', published)
+            self.assertIn('publish-public-ecr-release-tags', published)
+            self.assertIn('attest --yes', published)
+            self.assertEqual((root / '_output/images/example_1.2.3_digests.txt').read_text(),
+                             expected + '  public.ecr.aws/conductorone/example:release-candidate-123-1\n')
+            before = (root / 'publish-calls').read_text()
+            self.assertNotEqual(invoke(PUSHED='sha256:' + '0' * 64).returncode, 0)
+            self.assertEqual((root / 'publish-calls').read_text(), before)
+            (root / 'manifest').write_bytes(manifest + b' ')
+            self.assertNotEqual(invoke().returncode, 0)
+            self.assertEqual((root / 'publish-calls').read_text(), before)
+            calls = (root / 'calls').read_text()
+            for document in ({}, {'public.oci.tar': 'wrong'}):
+                descriptor_file.write_text(json.dumps(document))
+                self.assertNotEqual(invoke().returncode, 0)
+                self.assertEqual((root / 'calls').read_text(), calls)
 
     def test_confined_regular_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -13,6 +13,18 @@ signing/finalization scripts with fake cosign/AWS, then checks every uploaded
 manifest URL and the signed checksums set. This is fixture evidence, not
 keyless/provider proof.
 
+`test-release-boundary.py` executes the workflow's recovery gate with complete
+pre-publication failures and explicit skipped signers, and refuses missing
+steps/signers, truncated job lists, malformed responses, cancelled signers,
+completed publication and API errors before artifact access. Its inventory
+check keeps the recovery protocol aligned with the pinned signer steps.
+`test-release-handoff.py` runs `verify-all` across all sixteen enabled-option
+combinations and checks that partial failures never emit trusted image results.
+`test-release-publication.py` checks reuse of those results and refusal of
+pushed/registry digest mismatches with fake providers.
+`test-sign-release-files.py` compiles the real provenance helper once, exercises
+all four producer predicates, and stubs cosign for archive signing.
+
 For live acceptance, use a throwaway branch off `main` in
 `ConductorOne/baton-github-test`, point its reusable-workflow caller at the
 implementation branch and push fresh `v0.0.1-test.gw6.N` tags. Do not move a tag.
@@ -58,5 +70,8 @@ Before publication, successful handoffs survive for seven days. If expired,
 start a fresh release run only after inspecting whether any publication occurred.
 After `Publication started`, inspect Lambda and Public ECR (candidate/version/
 latest/signatures/attestations), S3, GitHub and Homebrew before deciding recovery.
-The signer refuses a rerun after any earlier attempt passed the marker. Nothing
-published may be signed again. There is no automatic signer rerun.
+The signer refuses a rerun after any earlier attempt passed the marker or when
+complete history cannot establish that publication did not begin. Only an
+explicit skipped signer or a complete pre-publication failure can recover;
+missing history and cancelled signers require inspection, not an automatic
+retry. Nothing published may be signed again. There is no automatic signer rerun.

@@ -561,6 +561,7 @@ jobs:
         with:
           name: gw6-binaries-${{ github.run_attempt }}
           path: _handoff/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
@@ -911,16 +912,14 @@ jobs:
           DOCKER_ID: ${{ needs.goreleaser-docker.outputs.artifact_id }}
         with:
           script: |
+            const {assertRecoverableAttempt} = require('./_workflows/scripts/release-recovery.cjs')
             const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
             if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 20) throw new Error('Invalid recovery attempt')
             for (let previous = 1; previous < attempt; previous++) {
               const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
                 ...context.repo, run_id: context.runId, attempt_number: previous, per_page: 100
               })
-              if (data.total_count > 100) throw new Error('Unbounded recovery history')
-              if (data.jobs.some(job => job.steps?.some(step => step.name === 'Publication started' && step.conclusion === 'success'))) {
-                throw new Error('Publication already started; a person must inspect every surface. Do not re-sign published bytes.')
-              }
+              assertRecoverableAttempt(data, context.runId, previous)
             }
             const producers = [
               ['binaries', process.env.BINARIES_ID, true],
@@ -971,24 +970,7 @@ jobs:
           BINARIES_SHA256: ${{ needs.goreleaser-binaries.outputs.handoff_sha256 }}
           WINDOWS_SHA256: ${{ needs.goreleaser-windows.outputs.handoff_sha256 }}
           DOCKER_SHA256: ${{ needs.goreleaser-docker.outputs.handoff_sha256 }}
-        run: |
-          set -euo pipefail
-          mkdir _verified
-          options=()
-          if [ "$BREW_ENABLED" = true ]; then options+=(--brew); fi
-          bash _workflows/scripts/verify-handoff.sh --producer binaries --repo "$REPO_NAME" --tag "$RELEASE_TAG" \
-            --source _raw/binaries --target _verified/binaries --sha256 "$BINARIES_SHA256" "${options[@]}"
-          if [ "$MSI_ENABLED" = true ]; then
-            bash _workflows/scripts/verify-handoff.sh --producer windows --repo "$REPO_NAME" --tag "$RELEASE_TAG" \
-              --source _raw/windows --target _verified/windows --sha256 "$WINDOWS_SHA256"
-          fi
-          options=()
-          if [ "$PUBLIC_IMAGE" = true ]; then options+=(--docker); fi
-          if [ "$LAMBDA_IMAGE" = true ]; then options+=(--lambda); fi
-          if [ "${#options[@]}" != 0 ]; then
-            bash _workflows/scripts/verify-handoff.sh --producer docker --repo "$REPO_NAME" --tag "$RELEASE_TAG" \
-              --source _raw/docker --target _verified/docker --sha256 "$DOCKER_SHA256" "${options[@]}"
-          fi
+        run: bash _workflows/scripts/verify-handoff.sh
 
       - name: Checkout caller repo as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
