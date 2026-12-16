@@ -33,6 +33,12 @@ Validates workflow inputs before proceeding:
 - Ensures `GORELEASER_PRO_KEY` is provided when `msi: true`
 - Ensures all four Apple secrets are present when `macos: true`
 - Ensures `RELENG_GITHUB_TOKEN` is present when `brew: true`
+- Rejects `macos: false` with `brew: true`, after the missing-token check
+
+Linux-only callers must explicitly set `brew: false` (its default is `true`).
+The tap publisher replaces the whole formula rather than merging platforms;
+this guard prevents a Linux-only release from removing existing macOS support,
+even when a valid tap token is supplied.
 
 The Apple secrets and tap token are optional `workflow_call` declarations.
 Validation receives only presence booleans, never secret values. Missing

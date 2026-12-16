@@ -69,6 +69,10 @@ write a production Homebrew tap.
   `brew: false`. Confirm the existing four-archive layout and Apple signing.
 - With `macos: true`, omit Apple secrets: validation must fail before builds
   or publication. With `brew: true`, omit its token: the same refusal applies.
+- With `macos: false` and `brew: true`, supply the tap token's presence boolean
+  in the offline test: token validation passes, but the subsequent layout
+  validation must fail. Linux-only callers must explicitly set `brew: false`
+  so their formula cannot replace an existing formula's macOS support.
 - Decode binaries and checksums provenance in both successful layouts:
   all sixteen inputs and the actual binary runner must match the invocation.
 - Offline `test-release-macos.py`, handoff, publication, provenance, isolation

@@ -36,6 +36,20 @@ class MacosTests(unittest.TestCase):
                 missing = {**env, key: 'false'}
                 self.assertNotEqual(subprocess.run(['bash', '-c', step['run']], env=missing, capture_output=True).returncode, 0)
 
+    def test_linux_only_refuses_homebrew_even_with_token(self):
+        steps = load()['jobs']['validate-inputs']['steps']
+        token = next(s for s in steps if s['name'] == 'Validate Homebrew token when brew enabled')
+        guard = next(s for s in steps if s['name'] == 'Validate Homebrew requires macos')
+        self.assertLess(steps.index(token), steps.index(guard))
+        self.assertEqual(guard['if'], 'inputs.macos == false && inputs.brew == true')
+        # Supply the presence boolean, not a token. A valid token must not
+        # allow a Linux-only formula to replace the macOS formula.
+        result = subprocess.run(['bash', '-c', token['run']], env={'HAS_TOKEN': 'true'}, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run(['bash', '-c', guard['run']], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('macos=false requires brew=false', result.stdout)
+
     def test_both_layouts_have_exact_authority_and_no_linux_apple_references(self):
         workflow = load()
         binary = workflow['jobs']['goreleaser-binaries']

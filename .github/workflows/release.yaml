@@ -71,7 +71,7 @@ on:
         required: false
         type: boolean
         default: true
-        description: "Whether to build and Apple-sign macOS archives alongside Linux archives."
+        description: "Whether to build and Apple-sign macOS archives alongside Linux archives. Set brew: false when disabling macOS."
       msi:
         required: false
         type: boolean
@@ -200,6 +200,13 @@ jobs:
             echo "::error::RELENG_GITHUB_TOKEN secret is required when brew is true"
             exit 1
           fi
+
+      - name: Validate Homebrew requires macos
+        if: inputs.macos == false && inputs.brew == true
+        run: |
+          set -euo pipefail
+          echo "::error::macos=false requires brew=false to preserve macOS support in the Homebrew formula"
+          exit 1
 
       - name: Validate GORELEASER_PRO_KEY when msi enabled
         if: inputs.msi == true

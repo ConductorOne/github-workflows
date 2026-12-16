@@ -90,7 +90,7 @@ The release workflow accepts the following input parameters:
 | `docker` | No | `true` | Whether to release with Docker image support |
 | `dockerfile_template` | No | `""` | Path to a custom Dockerfile in your repo (only valid when `lambda: false`) |
 | `docker_extra_files` | No | `""` | Comma-separated list of extra files/dirs to include in Docker build context |
-| `macos` | No | `true` | Build and Apple-sign macOS archives alongside Linux. Set `false` for two Linux archives on a read-only Linux runner without Apple tools or secrets. |
+| `macos` | No | `true` | Build and Apple-sign macOS archives alongside Linux. Set `false` for two Linux archives on a read-only Linux runner without Apple tools or secrets; also explicitly set `brew: false`. |
 | `msi` | No | `true` | Whether to build MSI Windows installers |
 | `msi_wxs_path` | No | `""` | Path to custom WXS template for MSI installer (uses default if not set) |
 | `windows_pre_build_script` | No | `""` | Optional safe repo-relative Bash script, run in the caller checkout by GoReleaser before Windows compilation with `RELEASE_TAG` set to the requested tag. |
@@ -110,6 +110,11 @@ The release workflow accepts the following input parameters:
    callers can omit them when their features are disabled. Validation fails
    before builds if an enabled feature's credentials are missing; macOS
    archives are never silently published without Apple signing.
+
+   Linux-only callers (`macos: false`) must explicitly set `brew: false`,
+   because Homebrew defaults to enabled. Validation rejects `macos: false`
+   with `brew: true` even when the tap token is present, preventing a Linux-only
+   formula from replacing an existing formula's macOS support.
 
 3. Remove all GoReleaser, gon files, Dockerfile, and Dockerfile.lambda files from your connector repository, if they were previously created there.
 
