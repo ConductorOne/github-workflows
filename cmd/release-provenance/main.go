@@ -17,7 +17,7 @@ var inputTypes = map[string]string{
 	"brew_tap": "string", "go_source_hygiene": "boolean", "go_vulnerability_scan": "boolean",
 	"verify_module_version": "boolean", "lambda": "boolean", "docker": "boolean",
 	"dockerfile_template": "string", "docker_extra_files": "string", "msi": "boolean",
-	"msi_wxs_path": "string", "windows_pre_build_script": "string", "brew": "boolean",
+	"msi_wxs_path": "string", "windows_pre_build_script": "string", "brew": "boolean", "macos": "boolean",
 }
 
 func predicate(inputsJSON, producer, repository, ref, sourceCommit, workflowCommit, runID, attempt string) (map[string]any, error) {
@@ -26,7 +26,7 @@ func predicate(inputsJSON, producer, repository, ref, sourceCommit, workflowComm
 		return nil, fmt.Errorf("parse invocation inputs: %w", err)
 	}
 	if len(inputs) != len(inputTypes) {
-		return nil, fmt.Errorf("expected all fifteen invocation inputs")
+		return nil, fmt.Errorf("expected all sixteen invocation inputs")
 	}
 	for name, kind := range inputTypes {
 		value, ok := inputs[name]
@@ -43,6 +43,9 @@ func predicate(inputsJSON, producer, repository, ref, sourceCommit, workflowComm
 		"binaries": {"id": "goreleaser-binaries", "runner": "macos-latest-xlarge", "identityToken": false},
 		"windows":  {"id": "goreleaser-windows", "runner": "windows-latest", "identityToken": false},
 		"docker":   {"id": "goreleaser-docker", "runner": "ubuntu-latest", "identityToken": false},
+	}
+	if inputs["macos"] == false {
+		jobs["binaries"]["runner"] = "ubuntu-latest"
 	}
 	var producers []map[string]any
 	if producer == "checksums" {

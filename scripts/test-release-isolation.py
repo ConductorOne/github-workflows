@@ -20,8 +20,9 @@ PERMISSIONS = {
 }
 SECRETS = {name: set() for name in PERMISSIONS}
 SECRETS.update({
-    # Existence only, never the licence value. The actual licence stays in Windows.
-    'validate-inputs': {'GORELEASER_PRO_KEY'},
+    # Existence only. Credential values never enter validation.
+    'validate-inputs': {'GORELEASER_PRO_KEY', 'RELENG_GITHUB_TOKEN',
+                        'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'},
     'goreleaser-binaries': {'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'},
     'goreleaser-windows': {'GORELEASER_PRO_KEY'},
     'publish-release-manifest': {'RELENG_GITHUB_TOKEN'},
@@ -91,9 +92,11 @@ def errors(workflow):
                     result.add('privileged execution')
                 if '${{' in run:
                     result.add('privileged interpolation')
-            if name == 'validate-inputs' and 'secrets.GORELEASER_PRO_KEY' in json.dumps(step):
-                if step.get('env', {}).get('HAS_KEY') != "${{ secrets.GORELEASER_PRO_KEY != '' }}":
-                    result.add('licence existence only')
+            if name == 'validate-inputs':
+                for secret in re.findall(r'secrets\.([A-Z_0-9]+)', json.dumps(step)):
+                    presence = "${{ secrets." + secret + " != '' }}"
+                    if presence not in step.get('env', {}).values() or len(re.findall(r'secrets\.' + secret + r'\b', json.dumps(step))) != 1:
+                        result.add('secret existence only')
     signer = jobs.get('publish-release-manifest', {}).get('steps', [])
     if not signer or signer[-1].get('name') != 'Publish Homebrew formula' or signer[-1].get('env', {}).get('FORMULA_FILE') != '${{ github.workspace }}/_verified/binaries/${{ github.event.repository.name }}.rb':
         result.add('homebrew boundary')
@@ -106,6 +109,19 @@ def errors(workflow):
 class IsolationTests(unittest.TestCase):
     def test_workflow(self):
         self.assertEqual(errors(load()), set())
+
+    def test_exact_authority_in_both_macos_layouts(self):
+        for macos in (False, True):
+            workflow = load()
+            for name, job in workflow['jobs'].items():
+                self.assertEqual(job['permissions'], PERMISSIONS[name])
+                active = [step for step in job['steps'] if step.get('if') !=
+                          ('inputs.macos == false' if macos else 'inputs.macos == true')]
+                expected = SECRETS[name].copy()
+                if not macos:
+                    expected -= {'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'}
+                self.assertEqual(set(re.findall(r'secrets\.([A-Z_0-9]+)', json.dumps(active))), expected,
+                                 (macos, name))
 
     def test_negative_controls_per_rule(self):
         mutations = {
@@ -120,7 +136,7 @@ class IsolationTests(unittest.TestCase):
             'qemu cache': lambda w: next(step for step in w['jobs']['goreleaser-docker']['steps'] if step.get('name') == 'Set up QEMU')['with'].update({'cache-image': True}),
             'privileged execution': lambda w: w['jobs']['publish-release-manifest']['steps'].append({'run': 'go generate ./...'}),
             'privileged interpolation': lambda w: w['jobs']['record-registry-api']['steps'].append({'run': 'echo "${{ inputs.tag }}"'}),
-            'licence existence only': lambda w: next(step for step in w['jobs']['validate-inputs']['steps'] if step.get('name') == 'Validate GORELEASER_PRO_KEY when msi enabled')['env'].update(HAS_KEY='${{ secrets.GORELEASER_PRO_KEY }}'),
+            'secret existence only': lambda w: next(step for step in w['jobs']['validate-inputs']['steps'] if step.get('name') == 'Validate GORELEASER_PRO_KEY when msi enabled')['env'].update(HAS_KEY='${{ secrets.GORELEASER_PRO_KEY }}'),
             'homebrew boundary': lambda w: w['jobs']['publish-release-manifest']['steps'][-1]['env'].update(FORMULA_FILE='_caller/dist/formula.rb'),
             'trusted release lookup': lambda w: w['jobs']['release-preflight']['steps'].append({'id': 'github-release'}),
         }

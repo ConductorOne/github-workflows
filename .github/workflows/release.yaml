@@ -67,6 +67,11 @@ on:
         type: string
         default: ""
         description: "Comma-separated list of extra files/directories from the caller repo to include in the Docker build context (e.g., 'java,config'). Only valid when dockerfile_template is set."
+      macos:
+        required: false
+        type: boolean
+        default: true
+        description: "Whether to build and Apple-sign macOS archives alongside Linux archives."
       msi:
         required: false
         type: boolean
@@ -89,16 +94,16 @@ on:
         description: "Whether to publish a Homebrew formula to the public conductorone/homebrew-baton tap."
     secrets:
       RELENG_GITHUB_TOKEN:
-        required: true
+        required: false
         description: "Temporary Homebrew tap write token only; release assets use the caller job token."
       APPLE_SIGNING_KEY_P12:
-        required: true
+        required: false
       APPLE_SIGNING_KEY_P12_PASSWORD:
-        required: true
+        required: false
       AC_PASSWORD:
-        required: true
+        required: false
       AC_PROVIDER:
-        required: true
+        required: false
       DATADOG_API_KEY:
         required: true
       GORELEASER_PRO_KEY:
@@ -170,6 +175,31 @@ jobs:
         run: |
           echo "::error::docker_extra_files can only be used when dockerfile_template is set"
           exit 1
+
+      - name: Validate Apple secrets when macos enabled
+        if: inputs.macos == true
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.APPLE_SIGNING_KEY_P12 != '' }}
+          HAS_SIGNING_PASSWORD: ${{ secrets.APPLE_SIGNING_KEY_P12_PASSWORD != '' }}
+          HAS_AC_PASSWORD: ${{ secrets.AC_PASSWORD != '' }}
+          HAS_AC_PROVIDER: ${{ secrets.AC_PROVIDER != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_SIGNING_KEY" != true ] || [ "$HAS_SIGNING_PASSWORD" != true ] || [ "$HAS_AC_PASSWORD" != true ] || [ "$HAS_AC_PROVIDER" != true ]; then
+            echo "::error::All four Apple signing secrets are required when macos is true"
+            exit 1
+          fi
+
+      - name: Validate Homebrew token when brew enabled
+        if: inputs.brew == true
+        env:
+          HAS_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::error::RELENG_GITHUB_TOKEN secret is required when brew is true"
+            exit 1
+          fi
 
       - name: Validate GORELEASER_PRO_KEY when msi enabled
         if: inputs.msi == true
@@ -426,7 +456,7 @@ jobs:
 
   goreleaser-binaries:
     needs: [determine-workflows-ref, release-preflight]
-    runs-on: macos-latest-xlarge
+    runs-on: ${{ inputs.macos && 'macos-latest-xlarge' || 'ubuntu-latest' }}
     env:
       GOTOOLCHAIN: local
     permissions:
@@ -466,7 +496,7 @@ jobs:
         timeout-minutes: 15
         uses: ./_workflows/.github/actions/locked-tools
         with:
-          tools: go,gon,syft,goreleaser
+          tools: ${{ inputs.macos && 'go,gon,syft,goreleaser' || 'go,syft,goreleaser' }}
 
       - name: Checkout caller repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -498,26 +528,41 @@ jobs:
           GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
           BREW_TAP: ${{ needs.determine-workflows-ref.outputs.brew_tap }}
           GITHUB_RELEASE_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease == 'true' && 'true' || 'false' }}
+          MACOS_ENABLED: ${{ inputs.macos }}
         run: |
           set -euo pipefail
           mkdir -p "$GENERATED_DIR"
-          envsubst < .gon-amd64-template.json > "$GENERATED_DIR/.gon-amd64.json"
-          envsubst < .gon-arm64-template.json > "$GENERATED_DIR/.gon-arm64.json"
-          envsubst < templates/.goreleaser-binaries-template.yaml.tmpl > "$GENERATED_DIR/.goreleaser.binaries.yaml"
+          if [ "$MACOS_ENABLED" = true ]; then
+            envsubst < .gon-amd64-template.json > "$GENERATED_DIR/.gon-amd64.json"
+            envsubst < .gon-arm64-template.json > "$GENERATED_DIR/.gon-arm64.json"
+            template=templates/.goreleaser-binaries-template.yaml.tmpl
+          else
+            template=templates/.goreleaser-linux-template.yaml.tmpl
+          fi
+          envsubst < "$template" > "$GENERATED_DIR/.goreleaser.binaries.yaml"
 
       - name: Import Keychain Certs
+        if: inputs.macos == true
         uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         with:
           p12-file-base64: ${{ secrets.APPLE_SIGNING_KEY_P12 }}
           p12-password: ${{ secrets.APPLE_SIGNING_KEY_P12_PASSWORD }}
 
       - name: Run GoReleaser
+        if: inputs.macos == true
         working-directory: _caller
         run: goreleaser release --clean --skip=publish,sign --config ../_workflows/_generated/.goreleaser.binaries.yaml
         env:
           GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
           AC_PASSWORD: ${{ secrets.AC_PASSWORD }}
           AC_PROVIDER: ${{ secrets.AC_PROVIDER }}
+
+      - name: Run Linux GoReleaser
+        if: inputs.macos == false
+        working-directory: _caller
+        run: goreleaser release --clean --skip=publish,sign --config ../_workflows/_generated/.goreleaser.binaries.yaml
+        env:
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
 
       - name: Verify binary module version
         if: inputs.verify_module_version == true
@@ -546,12 +591,14 @@ jobs:
           REPO_NAME: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ inputs.tag }}
           BREW_ENABLED: ${{ inputs.brew }}
+          MACOS_ENABLED: ${{ inputs.macos }}
         run: |
           set -euo pipefail
           # Keep this array nonempty: macOS Bash 3.2 treats an empty array as
           # unset under nounset, including a quoted ${options[@]} expansion.
           options=(--producer binaries --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist --target _handoff)
           if [ "$BREW_ENABLED" = true ]; then options+=(--brew); fi
+          if [ "$MACOS_ENABLED" = false ]; then options+=(--no-macos); fi
           # GoReleaser's notes are data; they are not placed in an environment file.
           python3 _workflows/scripts/release-handoff.py create "${options[@]}" >> "$GITHUB_OUTPUT"
 
@@ -888,6 +935,7 @@ jobs:
       REPO_OWNER: ${{ github.event.repository.owner.login }}
       RELEASE_TAG: ${{ inputs.tag }}
       MSI_ENABLED: ${{ inputs.msi }}
+      MACOS_ENABLED: ${{ inputs.macos }}
       PUBLIC_IMAGE: ${{ inputs.docker }}
       LAMBDA_IMAGE: ${{ inputs.lambda }}
       BREW_ENABLED: ${{ inputs.brew }}

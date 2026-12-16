@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish the four verified archives and their unsigned GitHub checksums."""
+"""Publish the enabled verified archives and their unsigned GitHub checksums."""
 import hashlib
 import json
 import os
@@ -12,8 +12,15 @@ def main():
     repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"]
     dist = Path(os.environ["VERIFIED_BINARIES"])
     names = sorted(path.name for path in dist.iterdir() if path.name.endswith((".zip", ".tar.gz")))
-    if len(names) != 4:
-        raise ValueError("GitHub release requires exactly four archives")
+    macos = os.environ["MACOS_ENABLED"]
+    if macos not in ("true", "false"):
+        raise ValueError("invalid MACOS_ENABLED")
+    platforms = [("linux-amd64", "tar.gz"), ("linux-arm64", "tar.gz")]
+    if macos == "true":
+        platforms += [("darwin-amd64", "zip"), ("darwin-arm64", "zip")]
+    expected = sorted(f"{repo.split('/')[1]}-{tag}-{platform}.{extension}" for platform, extension in platforms)
+    if names != expected:
+        raise ValueError("GitHub release archives differ from enabled inventory")
     with tempfile.TemporaryDirectory() as temporary:
         checksums = Path(temporary) / f"{repo.split('/')[1]}_{tag.removeprefix('v')}_checksums.txt"
         checksums.write_text("".join(f"{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}\n" for name in names))

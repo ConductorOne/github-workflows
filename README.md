@@ -90,6 +90,7 @@ The release workflow accepts the following input parameters:
 | `docker` | No | `true` | Whether to release with Docker image support |
 | `dockerfile_template` | No | `""` | Path to a custom Dockerfile in your repo (only valid when `lambda: false`) |
 | `docker_extra_files` | No | `""` | Comma-separated list of extra files/dirs to include in Docker build context |
+| `macos` | No | `true` | Build and Apple-sign macOS archives alongside Linux. Set `false` for two Linux archives on a read-only Linux runner without Apple tools or secrets. |
 | `msi` | No | `true` | Whether to build MSI Windows installers |
 | `msi_wxs_path` | No | `""` | Path to custom WXS template for MSI installer (uses default if not set) |
 | `windows_pre_build_script` | No | `""` | Optional safe repo-relative Bash script, run in the caller checkout by GoReleaser before Windows compilation with `RELEASE_TAG` set to the requested tag. |
@@ -97,13 +98,18 @@ The release workflow accepts the following input parameters:
 
 2. Ensure your repository has the following secrets configured:
 
-   - `RELENG_GITHUB_TOKEN`: A GitHub token for cross-repository Homebrew tap writes, not release creation; releases use the caller's `GITHUB_TOKEN` with `contents: write`.
-   - `APPLE_SIGNING_KEY_P12`: Base64-encoded Apple signing key
-   - `APPLE_SIGNING_KEY_P12_PASSWORD`: Password for the Apple signing key
-   - `AC_PASSWORD`: Apple Connect password
-   - `AC_PROVIDER`: Apple Connect provider
+   - `RELENG_GITHUB_TOKEN`: Required only when `brew: true`. A GitHub token for cross-repository Homebrew tap writes, not release creation; releases use the caller's `GITHUB_TOKEN` with `contents: write`.
+   - `APPLE_SIGNING_KEY_P12`: Base64-encoded Apple signing key (required when `macos: true`)
+   - `APPLE_SIGNING_KEY_P12_PASSWORD`: Password for the Apple signing key (required when `macos: true`)
+   - `AC_PASSWORD`: Apple Connect password (required when `macos: true`)
+   - `AC_PROVIDER`: Apple Connect provider (required when `macos: true`)
    - `DATADOG_API_KEY`: Datadog API key for monitoring releases
    - `GORELEASER_PRO_KEY`: GoReleaser Pro license key (required when `msi: true`, the default)
+
+   The Apple secrets and tap token are optional workflow-call declarations so
+   callers can omit them when their features are disabled. Validation fails
+   before builds if an enabled feature's credentials are missing; macOS
+   archives are never silently published without Apple signing.
 
 3. Remove all GoReleaser, gon files, Dockerfile, and Dockerfile.lambda files from your connector repository, if they were previously created there.
 

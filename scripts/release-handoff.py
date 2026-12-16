@@ -24,14 +24,15 @@ def digest(stream):
     return result.hexdigest()
 
 
-def inventory(producer, repo, tag, brew=False, docker=False, lambda_=False):
+def inventory(producer, repo, tag, brew=False, docker=False, lambda_=False, macos=True):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"v[0-9][A-Za-z0-9.+-]*", tag):
         raise ValueError("unsafe release identity")
     prefix = f"{repo}-{tag}"
     if producer == "binaries":
-        archives = [f"{prefix}-{platform}.{extension}" for platform, extension in (
-            ("darwin-amd64", "zip"), ("darwin-arm64", "zip"),
-            ("linux-amd64", "tar.gz"), ("linux-arm64", "tar.gz"))]
+        platforms = [("linux-amd64", "tar.gz"), ("linux-arm64", "tar.gz")]
+        if macos:
+            platforms += [("darwin-amd64", "zip"), ("darwin-arm64", "zip")]
+        archives = [f"{prefix}-{platform}.{extension}" for platform, extension in platforms]
         return set(archives + [name + ".sbom.json" for name in archives] +
                    ["release-notes.md"] + ([repo + ".rb"] if brew else []))
     if producer == "windows":
@@ -211,7 +212,7 @@ def image_descriptor(path, public):
 
 
 def create(args):
-    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
     source, target = Path(args.source), Path(args.target)
     target.mkdir(exist_ok=False)
     for name in sorted(expected):
@@ -237,7 +238,7 @@ def create(args):
 
 def verify(args, expected=None):
     if expected is None:
-        expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+        expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
     raw_dir, target = Path(args.source), Path(args.target)
     files = list(raw_dir.iterdir())
     if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
@@ -293,7 +294,7 @@ def verify(args, expected=None):
 def verify_all(args):
     # Options and digests come from trusted workflow inputs/needs, not build data.
     options = {}
-    for name, variable in (("brew", "BREW_ENABLED"), ("msi", "MSI_ENABLED"),
+    for name, variable in (("macos", "MACOS_ENABLED"), ("brew", "BREW_ENABLED"), ("msi", "MSI_ENABLED"),
                            ("docker", "PUBLIC_IMAGE"), ("lambda_", "LAMBDA_IMAGE")):
         value = os.environ[variable]
         if value not in ("true", "false"):
@@ -302,7 +303,7 @@ def verify_all(args):
     producers = ["binaries"] + (["windows"] if options["msi"] else []) + (
         ["docker"] if options["docker"] or options["lambda_"] else [])
     expected = {producer: inventory(producer, args.repo, args.tag, options["brew"],
-                                    options["docker"], options["lambda_"]) for producer in producers}
+                                    options["docker"], options["lambda_"], options["macos"]) for producer in producers}
     source, target = Path(args.source), Path(args.target)
     if {path.name for path in source.iterdir()} != set(expected):
         raise ValueError("raw artifact producers differ from enabled inventory")
@@ -326,6 +327,7 @@ def main():
     parser.add_argument("--source", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--sha256")
+    parser.add_argument("--no-macos", dest="macos", action="store_false")
     for option in ("brew", "docker", "lambda"):
         parser.add_argument("--" + option, dest=option + ("_" if option == "lambda" else ""), action="store_true")
     args = parser.parse_args()

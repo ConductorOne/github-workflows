@@ -73,14 +73,16 @@ def invoke(script, **values):
 class BoundaryTests(unittest.TestCase):
     def test_binary_handoff_optional_formula_argument_path(self):
         script = step('goreleaser-binaries', 'Prepare binary handoff')['run']
-        for brew in (False, True):
-            with self.subTest(brew=brew), tempfile.TemporaryDirectory() as temporary:
+        for brew, macos in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(brew=brew, macos=macos), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / '_workflows').symlink_to(ROOT, target_is_directory=True)
                 dist = root / '_caller/dist'
                 dist.mkdir(parents=True)
                 for platform, extension in (('darwin-amd64', 'zip'), ('darwin-arm64', 'zip'),
                                              ('linux-amd64', 'tar.gz'), ('linux-arm64', 'tar.gz')):
+                    if platform.startswith('darwin') and not macos:
+                        continue
                     name = f'example-v1.2.3-{platform}.{extension}'
                     (dist / name).write_text('archive')
                     (dist / (name + '.sbom.json')).write_text(json.dumps({'spdxVersion': 'SPDX-2.3', 'name': name}))
@@ -90,7 +92,8 @@ class BoundaryTests(unittest.TestCase):
                     formula.parent.mkdir(parents=True)
                     formula.write_text('formula')
                 env = {**os.environ, 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
-                       'BREW_ENABLED': str(brew).lower(), 'GITHUB_OUTPUT': str(root / 'outputs')}
+                       'BREW_ENABLED': str(brew).lower(), 'MACOS_ENABLED': str(macos).lower(),
+                       'GITHUB_OUTPUT': str(root / 'outputs')}
                 result = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((root / '_handoff/example.rb').exists(), brew)

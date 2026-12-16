@@ -18,7 +18,7 @@ pre-publication failures and explicit skipped signers, and refuses missing
 steps/signers, truncated job lists, malformed responses, cancelled signers,
 completed publication and API errors before artifact access. Its inventory
 check keeps the recovery protocol aligned with the pinned signer steps.
-`test-release-handoff.py` runs `verify-all` across all sixteen enabled-option
+`test-release-handoff.py` runs `verify-all` across all thirty-two enabled-option
 combinations and checks that partial failures never emit trusted image results.
 `test-release-publication.py` checks reuse of those results, refuses a mismatched
 local OCI digest before any copy, retains pushed/registry digest mismatch
@@ -40,9 +40,9 @@ run/artifact ids and published lane evidence. Never change `v4` in a rehearsal.
 Record these outcomes separately:
 
 1. Hidden catalog candidate recorded; original filenames and all enabled
-   bundles verified under the branch identity. Decode provenance: all fifteen
+   bundles verified under the branch identity. Decode provenance: all sixteen
    inputs, verified source commit, workflow SHA and signer attempt must match.
-   GitHub's unsigned checksums cover exactly its four archives; signed dist
+   GitHub's unsigned checksums cover exactly its enabled archives; signed dist
    checksums cover every enabled archive and installer.
 2. Four build jobs' negative OIDC probes pass; signer positive control passes.
    Windows hook and Docker RUN execution stay only in non-OIDC build jobs.
@@ -55,6 +55,24 @@ Record these outcomes separately:
 5. Compare Lambda's raw manifest/config/layer media types, arm64 architecture
    and entrypoint to a baseline. Labels must name the current version, source
    commit and build time. Compare the ECR digest with the signed manifest.
+
+## macOS input acceptance (G-1)
+
+Use fresh `v0.0.1-test.g1.N` tags on the throwaway caller branch; do not
+write a production Homebrew tap.
+
+- Set `lambda`, `docker`, `msi`, `brew`, and `macos` false and omit all four
+  Apple secrets and `RELENG_GITHUB_TOKEN`. Confirm the binaries job runs on
+  Linux with no gon or Apple steps; exactly two Linux archives reach GitHub
+  and dist with checksums/evidence, and the registry records the release.
+- Leave `macos` at its default true, retain the Apple secrets, and keep
+  `brew: false`. Confirm the existing four-archive layout and Apple signing.
+- With `macos: true`, omit Apple secrets: validation must fail before builds
+  or publication. With `brew: true`, omit its token: the same refusal applies.
+- Decode binaries and checksums provenance in both successful layouts:
+  all sixteen inputs and the actual binary runner must match the invocation.
+- Offline `test-release-macos.py`, handoff, publication, provenance, isolation
+  and token tests cover both layouts, missing credentials and false macOS claims.
 
 ## Needs-driver: live Lambda execution (merge gate)
 

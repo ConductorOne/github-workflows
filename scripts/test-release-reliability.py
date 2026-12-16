@@ -128,7 +128,7 @@ exit "$STATUS"
                     if args[2] == "cosign":
                         self.assertIn("--fulcio-auth-flow=token", args)
                         self.assertIn("--oidc-provider=github-actions", args)
-        self.assertEqual(counts, {"binaries": 2, "windows": 0, "oci": 0, "lambda": 0})
+        self.assertEqual(counts, {"binaries": 2, "linux": 0, "windows": 0, "oci": 0, "lambda": 0})
 
     def test_workflow_options_timeouts_and_registry_failure(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yaml").read_text()
