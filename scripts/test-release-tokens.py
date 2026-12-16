@@ -18,10 +18,14 @@ def token_errors(workflow):
     if workflow["permissions"] != {}:
         errors.append("workflow-wide permissions must remain empty")
     residuals = []
+    if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(workflow.get("env", {})):
+        errors.append("workflow: legacy token must remain step-scoped")
     for name, job in workflow["jobs"].items():
         expected = "write" if name == "publish-release-manifest" else "read"
         if job["permissions"].get("contents") != expected:
             errors.append(f"{name}: unexpected contents permission")
+        if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(job.get("env", {})):
+            errors.append(f"{name}: legacy token must remain step-scoped")
         for step in job.get("steps", []):
             if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(step):
                 residuals.append((name, step["name"]))
@@ -81,6 +85,15 @@ class ReleaseTokenTest(unittest.TestCase):
         changed = copy.deepcopy(self.workflow)
         changed["permissions"] = {"contents": "write"}
         self.assertTrue(token_errors(changed))
+
+    def test_inherited_legacy_token_negative_controls(self):
+        changed = copy.deepcopy(self.workflow)
+        changed.setdefault("env", {})["TOKEN"] = "${{ secrets.RELENG_GITHUB_TOKEN }}"
+        self.assertIn("workflow: legacy token must remain step-scoped", token_errors(changed))
+        for name in self.workflow["jobs"]:
+            changed = copy.deepcopy(self.workflow)
+            changed["jobs"][name].setdefault("env", {})["TOKEN"] = "${{ secrets.RELENG_GITHUB_TOKEN }}"
+            self.assertIn(f"{name}: legacy token must remain step-scoped", token_errors(changed))
 
     def test_legacy_release_token_negative_control(self):
         for name, job in self.workflow["jobs"].items():

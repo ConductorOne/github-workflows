@@ -50,16 +50,40 @@ def expanded_run_source(run):
     return '\n'.join(sources)
 
 
+def layout_errors(workflow, macos):
+    result = set()
+    for name, job in workflow.get('jobs', {}).items():
+        active = {**job, 'steps': [step for step in job.get('steps', []) if step.get('if') !=
+                                  ('inputs.macos == false' if macos else 'inputs.macos == true')]}
+        expected = SECRETS.get(name, set()).copy()
+        if not macos:
+            expected -= {'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'}
+        # Include inherited environment and all job fields, not just steps.
+        # A known secret moved to job.env must not disappear from this check.
+        actual = set(re.findall(r'secrets\.([A-Z_0-9]+)', json.dumps([workflow.get('env', {}), active])))
+        if actual != expected:
+            result.add('layout job secrets')
+    return result
+
+
 def errors(workflow):
     result = set()
     if workflow.get('permissions') != {}:
         result.add('workflow permissions')
+    if re.search(r'secrets\.', json.dumps(workflow.get('env', {}))):
+        result.add('workflow secret environment')
+    for macos in (False, True):
+        result.update(layout_errors(workflow, macos))
     jobs = workflow.get('jobs', {})
     if set(jobs) != set(PERMISSIONS):
         result.add('job inventory')
     for name, job in jobs.items():
         if job.get('permissions') != PERMISSIONS.get(name):
             result.add('job permissions')
+        # Credentials (including presence tests) belong in gated steps only.
+        # Job-level values are inherited by every step in both layouts.
+        if re.search(r'secrets\.', json.dumps(job.get('env', {}))):
+            result.add('job secret environment')
         secrets = set(re.findall(r'secrets\.([A-Z_0-9]+)', json.dumps(job)))
         if secrets != SECRETS.get(name):
             result.add('job secrets')
@@ -111,21 +135,38 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(errors(load()), set())
 
     def test_exact_authority_in_both_macos_layouts(self):
+        workflow = load()
         for macos in (False, True):
-            workflow = load()
+            self.assertEqual(layout_errors(workflow, macos), set(), macos)
             for name, job in workflow['jobs'].items():
                 self.assertEqual(job['permissions'], PERMISSIONS[name])
-                active = [step for step in job['steps'] if step.get('if') !=
-                          ('inputs.macos == false' if macos else 'inputs.macos == true')]
-                expected = SECRETS[name].copy()
-                if not macos:
-                    expected -= {'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'}
-                self.assertEqual(set(re.findall(r'secrets\.([A-Z_0-9]+)', json.dumps(active))), expected,
-                                 (macos, name))
+
+    def test_inherited_secret_environment_negative_controls(self):
+        # Reusing an already permitted name evades a whole-job union check.
+        for secret in SECRETS['goreleaser-binaries']:
+            with self.subTest(secret=secret):
+                changed = load()
+                changed['jobs']['goreleaser-binaries']['env'][secret] = '${{ secrets.' + secret + ' }}'
+                self.assertIn('layout job secrets', layout_errors(changed, False))
+                self.assertIn('job secret environment', errors(changed))
+        for secret in SECRETS['validate-inputs']:
+            for scope in ('workflow', 'job'):
+                with self.subTest(secret=secret, scope=scope):
+                    changed = load()
+                    target = changed if scope == 'workflow' else changed['jobs']['validate-inputs']
+                    target.setdefault('env', {})['RAW_CREDENTIAL'] = '${{ secrets.' + secret + ' }}'
+                    self.assertIn(scope + ' secret environment', errors(changed))
+                    # Both layouts must include an inherited workflow environment.
+                    if scope == 'workflow':
+                        for macos in (False, True):
+                            self.assertIn('layout job secrets', layout_errors(changed, macos))
 
     def test_negative_controls_per_rule(self):
         mutations = {
             'workflow permissions': lambda w: w.update(permissions={'contents': 'write'}),
+            'workflow secret environment': lambda w: w['env'].update(KEY='${{ secrets.AC_PASSWORD }}'),
+            'job secret environment': lambda w: w['jobs']['validate-inputs'].update(env={'KEY': '${{ secrets.AC_PASSWORD }}'}),
+            'layout job secrets': lambda w: w['jobs']['goreleaser-binaries']['env'].update(AC_PASSWORD='${{ secrets.AC_PASSWORD }}'),
             'job inventory': lambda w: w['jobs'].update(unknown={}),
             'job permissions': lambda w: w['jobs']['goreleaser-binaries']['permissions'].update({'id-token': 'write'}),
             'job secrets': lambda w: w['jobs']['goreleaser-docker']['steps'].append({'env': {'KEY': '${{ secrets.RELENG_GITHUB_TOKEN }}'}}),
