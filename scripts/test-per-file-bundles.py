@@ -96,7 +96,7 @@ def main() -> None:
         inputs = {"tag": "v1.2.3", "release_storage_name": "", "go_main_package": "", "brew_tap": "homebrew-baton",
                   "go_source_hygiene": False, "go_vulnerability_scan": False, "verify_module_version": False,
                   "lambda": False, "docker": False, "dockerfile_template": "", "docker_extra_files": "",
-                  "msi": True, "msi_wxs_path": "", "windows_pre_build_script": "", "brew": False}
+                  "msi": True, "msi_wxs_path": "", "windows_pre_build_script": "", "brew": False, "macos": True}
         env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                "FIXTURE_UPLOADS": str(uploaded), "FIXTURE_COSIGN_LOG": str(work / "cosign.jsonl"),
                "S3_BUCKET": "fixture", "S3_DIRECTORY": "releases/ConductorOne/example/v1.2.3",

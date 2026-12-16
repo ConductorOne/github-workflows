@@ -11,7 +11,7 @@ The full rule, the pre-release exception and its reason are in the connector reg
 
 When a tag is pushed to a connector repository, the shared release workflow:
 
-1. Builds binaries for macOS and Linux (with Apple codesigning)
+1. Builds Linux binaries, plus Apple-signed macOS binaries by default (`macos: true`)
 2. Builds Windows zip and MSI installer (with WiX Toolset)
 3. Builds multi-arch Docker images
 4. Signs all artifacts with Sigstore (keyless)
@@ -31,6 +31,19 @@ Validates workflow inputs before proceeding:
 - Ensures `dockerfile_template` is only used when `lambda: false`
 - Ensures `docker_extra_files` is only used when `dockerfile_template` is set
 - Ensures `GORELEASER_PRO_KEY` is provided when `msi: true`
+- Ensures all four Apple secrets are present when `macos: true`
+- Ensures `RELENG_GITHUB_TOKEN` is present when `brew: true`
+- Rejects `macos: false` with `brew: true`, after the missing-token check
+
+Linux-only callers must explicitly set `brew: false` (its default is `true`).
+The tap publisher replaces the whole formula rather than merging platforms;
+this guard prevents a Linux-only release from removing existing macOS support,
+even when a valid tap token is supplied.
+
+The Apple secrets and tap token are optional `workflow_call` declarations.
+Validation receives only presence booleans, never secret values. Missing
+credentials for an enabled feature fail before any build, rather than silently
+omitting Apple signing. `DATADOG_API_KEY` remains required.
 
 ### determine-workflows-ref
 
@@ -61,7 +74,7 @@ Runs opted-in source integrity checks against the exact tagged caller source bef
 
 `verify_module_version` checks a generated binary after GoReleaser and before provenance or artifact upload. It requires the embedded Go module version to equal the release tag.
 
-### goreleaser-binaries (macOS)
+### goreleaser-binaries (macOS or Linux)
 
 Builds the four Darwin/Linux archives and Syft SPDX documents with
 `goreleaser release --clean --skip=publish,sign`. Gon still signs Darwin
@@ -72,6 +85,15 @@ the separate Sigstore provenance identity or publishing roles. This is not a
 claim that build jobs have no signing authority at all.
 Module-version verification stays after compilation. GoReleaser renders notes
 and the formula without publishing either.
+
+With `macos: false`, the same read-only, non-OIDC job runs on `ubuntu-latest`
+instead of `macos-latest-xlarge`. It installs no gon, renders no gon config,
+runs no Apple step and references no Apple secret in an executed step.
+A Linux-only GoReleaser template produces exactly the amd64/arm64 Linux
+archives and SPDX documents. The signer derives this two-archive inventory
+from trusted inputs; a handoff claiming a macOS archive is refused.
+With the default `macos: true`, the original four-archive layout, runner,
+Apple signing and job permissions are unchanged.
 
 ### goreleaser-windows (Windows)
 
@@ -161,8 +183,9 @@ Public signing precedes promotion and provenance
 attestation. The job then creates signed unified checksums, generates/merges
 and signs the manifest and uploads the existing S3 filenames and keys.
 
-GitHub publication uses `gh` and the caller job token: four Darwin/Linux
-archives plus a separate unsigned checksums file covering those four only.
+GitHub publication uses `gh` and the caller job token: the two Linux archives
+plus two Darwin archives when `macos: true`, and a separate unsigned checksums
+file covering exactly those enabled archives.
 An existing release gains assets; equal assets are skipped and different
 assets fail. New releases use the tag as title, verified notes as a file and
 the prerelease flag captured by `determine-workflows-ref` (absent means false).
@@ -651,10 +674,10 @@ checksums, before signing. Cosign binds the subject after computing its digest.
 | Field | Trusted origin |
 | --- | --- |
 | `buildDefinition.buildType` | This document's `#build-type-v2` URL |
-| `externalParameters` | All fifteen original `inputs`, plus `github.repository` and `github.ref` |
+| `externalParameters` | All sixteen typed `inputs` (including boolean `macos`), plus `github.repository` and `github.ref` |
 | Caller resolved dependency | `verify-release-checkout.sh`'s `commit_sha`, never a builder declaration |
 | Workflow resolved dependency / builder id | `job.workflow_sha`; existing builder-id URI shape |
-| `internalParameters.buildJobs` | Workflow constants: producer job id, runner label, `identityToken: false`; checksums list enabled archive producers |
+| `internalParameters.buildJobs` | Workflow constants: producer job id, runner label selected by trusted inputs, `identityToken: false`; binaries/checksums name the actual macOS or Linux runner; checksums list enabled archive producers |
 | `runDetails.metadata.invocationId` | Signing job's run id and attempt |
 
 There is no build-supplied source commit, timestamp, event name or runner OS.

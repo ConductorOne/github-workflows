@@ -18,7 +18,7 @@ digraph ReleaseWorkflow {
     determine_ref [label="determine-workflows-ref\n• workflow SHA + release flag", fillcolor="#f9fafb"];
     preflight [label="release-preflight\n• caller hygiene / vulnerability checks\n• read-only, no OIDC", fillcolor="#f9fafb"];
 
-    binaries [label="goreleaser-binaries\n• Linux + macOS archives / SBOMs\n• Apple signing exception\n• file-only handoff, no OIDC", fillcolor="#ecfeff"];
+    binaries [label="goreleaser-binaries\n• Linux + optional macOS archives / SBOMs\n• Apple signing only with macos=true\n• file-only handoff, no OIDC", fillcolor="#ecfeff"];
 
     windows [label="goreleaser-windows\n• Windows zip + MSI / SBOMs\n• licence exception\n• file-only handoff, no OIDC", fillcolor="#ecfeff"];
 

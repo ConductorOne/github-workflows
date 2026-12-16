@@ -32,7 +32,7 @@ class SigningTests(unittest.TestCase):
             inputs = {key: '' for key in ('tag', 'release_storage_name', 'go_main_package', 'brew_tap',
                       'dockerfile_template', 'docker_extra_files', 'msi_wxs_path', 'windows_pre_build_script')}
             inputs.update({key: False for key in ('go_source_hygiene', 'go_vulnerability_scan',
-                           'verify_module_version', 'lambda', 'docker', 'msi', 'brew')})
+                           'verify_module_version', 'lambda', 'docker', 'msi', 'brew', 'macos')})
             inputs['tag'] = 'v1.2.3'
             env = {**os.environ, 'REAL_GO': shutil.which('go'), 'PATH': str(bin_) + os.pathsep + os.environ['PATH'],
                    'GO_CALLS': str(root / 'go-calls'), 'SIGN_CALLS': str(root / 'sign-calls'),

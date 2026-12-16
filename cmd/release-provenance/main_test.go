@@ -43,7 +43,7 @@ func TestTrustedFieldOrigins(t *testing.T) {
 			if err := json.Unmarshal([]byte(inputs), &original); err != nil {
 				t.Fatal(err)
 			}
-			if len(external) != 17 || external["repository"] != "ConductorOne/example" || external["ref"] != "refs/tags/v1.2.3" {
+			if len(external) != 18 || external["repository"] != "ConductorOne/example" || external["ref"] != "refs/tags/v1.2.3" {
 				t.Fatal("missing invocation parameters")
 			}
 			for key, expected := range original {
@@ -78,8 +78,33 @@ func TestTrustedFieldOrigins(t *testing.T) {
 	}
 }
 
+func TestBinaryRunnerFollowsMacosInput(t *testing.T) {
+	for _, macos := range []bool{false, true} {
+		input := invocationInputs(t, true)
+		runner := "ubuntu-latest"
+		if macos {
+			input = strings.Replace(input, `"macos":false`, `"macos":true`, 1)
+			runner = "macos-latest-xlarge"
+		}
+		for _, producer := range []string{"binaries", "checksums"} {
+			value, err := predicate(input, producer, "repo", "ref", strings.Repeat("a", 40), strings.Repeat("b", 40), "123", "1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition := value["buildDefinition"].(map[string]any)
+			jobs := definition["internalParameters"].(map[string]any)["buildJobs"].([]map[string]any)
+			if jobs[0]["runner"] != runner || jobs[0]["identityToken"] != false {
+				t.Fatalf("macos=%v: wrong binary runner or authority: %v", macos, jobs[0])
+			}
+			if definition["externalParameters"].(map[string]any)["macos"] != macos {
+				t.Fatal("macos input not attested")
+			}
+		}
+	}
+}
+
 func TestRejectFalseOrIncompleteInvocation(t *testing.T) {
-	for _, input := range []string{"{}", `{"tag":"v1.2.3","source_commit":"false"}`, strings.Replace(invocationInputs(t, true), `"msi":true`, `"msi":"true"`, 1)} {
+	for _, input := range []string{"{}", `{"tag":"v1.2.3","source_commit":"false"}`, strings.Replace(invocationInputs(t, true), `"msi":true`, `"msi":"true"`, 1), strings.Replace(invocationInputs(t, true), `"macos":false`, `"macos":"false"`, 1)} {
 		if _, err := predicate(input, "binaries", "repo", "ref", strings.Repeat("a", 40), strings.Repeat("b", 40), "123", "1"); err == nil {
 			t.Fatal("accepted false invocation shape")
 		}

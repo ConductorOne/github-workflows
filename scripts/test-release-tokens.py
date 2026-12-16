@@ -18,10 +18,14 @@ def token_errors(workflow):
     if workflow["permissions"] != {}:
         errors.append("workflow-wide permissions must remain empty")
     residuals = []
+    if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(workflow.get("env", {})):
+        errors.append("workflow: legacy token must remain step-scoped")
     for name, job in workflow["jobs"].items():
         expected = "write" if name == "publish-release-manifest" else "read"
         if job["permissions"].get("contents") != expected:
             errors.append(f"{name}: unexpected contents permission")
+        if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(job.get("env", {})):
+            errors.append(f"{name}: legacy token must remain step-scoped")
         for step in job.get("steps", []):
             if "secrets.RELENG_GITHUB_TOKEN" in json.dumps(step):
                 residuals.append((name, step["name"]))
@@ -31,8 +35,9 @@ def token_errors(workflow):
             if "gh api" in step.get("run", ""):
                 if step.get("env", {}).get("GH_TOKEN") != "${{ github.token }}":
                     errors.append(f"{name}: metadata reads must use the job token")
-    if residuals != [("publish-release-manifest", "Publish Homebrew formula")]:
-        errors.append("only the deferred Homebrew tap step may consume the legacy token")
+    if residuals != [("validate-inputs", "Validate Homebrew token when brew enabled"),
+                     ("publish-release-manifest", "Publish Homebrew formula")]:
+        errors.append("only presence validation and the deferred tap step may reference the legacy token")
     return errors
 
 
@@ -44,7 +49,7 @@ class ReleaseTokenTest(unittest.TestCase):
         self.assertEqual(token_errors(self.workflow), [])
         release_steps = [step for job in self.workflow["jobs"].values() for step in job.get("steps", [])
                          if step.get("run", "").startswith("goreleaser release ")]
-        self.assertEqual(len(release_steps), 2)
+        self.assertEqual(len(release_steps), 3)
         tap = next(step for step in self.workflow["jobs"]["publish-release-manifest"]["steps"]
                    if step["name"] == "Publish Homebrew formula")
         self.assertEqual(tap["if"], "inputs.brew == true")
@@ -80,6 +85,15 @@ class ReleaseTokenTest(unittest.TestCase):
         changed = copy.deepcopy(self.workflow)
         changed["permissions"] = {"contents": "write"}
         self.assertTrue(token_errors(changed))
+
+    def test_inherited_legacy_token_negative_controls(self):
+        changed = copy.deepcopy(self.workflow)
+        changed.setdefault("env", {})["TOKEN"] = "${{ secrets.RELENG_GITHUB_TOKEN }}"
+        self.assertIn("workflow: legacy token must remain step-scoped", token_errors(changed))
+        for name in self.workflow["jobs"]:
+            changed = copy.deepcopy(self.workflow)
+            changed["jobs"][name].setdefault("env", {})["TOKEN"] = "${{ secrets.RELENG_GITHUB_TOKEN }}"
+            self.assertIn(f"{name}: legacy token must remain step-scoped", token_errors(changed))
 
     def test_legacy_release_token_negative_control(self):
         for name, job in self.workflow["jobs"].items():

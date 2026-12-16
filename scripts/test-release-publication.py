@@ -231,7 +231,7 @@ else:
             gh.chmod(0o755)
             env = {**os.environ, 'PATH': str(bin_) + os.pathsep + os.environ['PATH'], 'FIXTURE_ROOT': str(root),
                    'GITHUB_REPOSITORY': 'ConductorOne/example', 'RELEASE_TAG': 'v1.2.3',
-                   'VERIFIED_BINARIES': str(dist), 'GITHUB_RELEASE_PRERELEASE': 'true'}
+                   'VERIFIED_BINARIES': str(dist), 'GITHUB_RELEASE_PRERELEASE': 'true', 'MACOS_ENABLED': 'true'}
             def invoke():
                 return subprocess.run(['python3', str(ROOT / 'scripts/publish-github-release.py')], env=env, capture_output=True)
             result = invoke()
@@ -247,6 +247,18 @@ else:
             (uploaded / names[0]).write_text('different bytes')
             self.assertNotEqual(invoke().returncode, 0)
             self.assertEqual((uploaded / names[0]).read_text(), 'different bytes')
+            # A Linux-only publication has two archives and matching checksums;
+            # the trusted option rejects even otherwise valid Darwin files.
+            env['MACOS_ENABLED'] = 'false'
+            self.assertNotEqual(invoke().returncode, 0)
+            for path in uploaded.iterdir():
+                path.unlink()
+            for name in names[:2]:
+                (dist / name).unlink()
+            self.assertEqual(invoke().returncode, 0)
+            self.assertEqual({path.name for path in uploaded.iterdir()},
+                             set(names[2:]) | {'example_1.2.3_checksums.txt'})
+            self.assertEqual(len((uploaded / 'example_1.2.3_checksums.txt').read_text().splitlines()), 2)
 
 
 if __name__ == '__main__':

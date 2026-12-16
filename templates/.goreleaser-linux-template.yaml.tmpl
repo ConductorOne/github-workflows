@@ -1,0 +1,50 @@
+## Build-only Linux archives. No Apple tools or credentials.
+version: 2
+project_name: "${REPO_NAME}"
+builds:
+  - binary: "${REPO_NAME}"
+    env:
+      - CGO_ENABLED=0
+    id: linux
+    main: "${GO_MAIN_PACKAGE}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+archives:
+  - id: linux-archive
+    builds:
+      - linux
+    format: tar.gz
+    name_template: "{{ .ProjectName }}-v{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    files:
+      - none*
+release:
+  prerelease: ${GITHUB_RELEASE_PRERELEASE}
+  ids:
+    - linux-archive
+snapshot:
+  version_template: "{{ incpatch .Version }}-dev"
+checksum:
+  disable: true
+sboms:
+  - artifacts: archive
+brews:
+  - repository:
+      owner: conductorone
+      name: "${BREW_TAP}"
+    directory: Formula
+    skip_upload: "true"
+    homepage: https://conductorone.com
+    test: |
+      system "#{bin}/${REPO_NAME} -v"
+    install: |-
+      bin.install "${REPO_NAME}"
+changelog:
+  filters:
+    exclude:
+      - "^docs:"
+      - typo
+      - lint
+      - Merge pull request

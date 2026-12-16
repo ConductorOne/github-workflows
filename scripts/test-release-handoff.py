@@ -28,10 +28,10 @@ class HandoffTests(unittest.TestCase):
 
     def fixture(self, producer='binaries', **options):
         args = argparse.Namespace(producer=producer, repo='example', tag='v1.2.3', brew=False,
-                                  docker=False, lambda_=False, **{})
+                                  docker=False, lambda_=False, macos=True)
         for key, value in options.items():
             setattr(args, key, value)
-        names = inventory(producer, args.repo, args.tag, args.brew, args.docker, args.lambda_)
+        names = inventory(producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
         payload = {name: b'fixture' for name in names}
         for name in names:
             if name.endswith('.sbom.json'):
@@ -54,7 +54,8 @@ class HandoffTests(unittest.TestCase):
         return Path(args.target)
 
     def test_enabled_file_sets(self):
-        for producer, options in [('binaries', {}), ('binaries', {'brew': True}), ('windows', {})]:
+        for producer, options in [('binaries', {}), ('binaries', {'brew': True}),
+                                  ('binaries', {'macos': False}), ('binaries', {'macos': False, 'brew': True}), ('windows', {})]:
             with self.subTest(producer=producer, options=options), tempfile.TemporaryDirectory() as temporary:
                 self.root = Path(temporary)
                 args, files, listing = self.fixture(producer, **options)
@@ -97,6 +98,13 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.invoke(args, files, listing)
                 self.assertFalse(Path(args.target).exists(), 'must refuse before materializing files')
+
+    def test_linux_only_refuses_darwin_claims(self):
+        args, files, listing = self.fixture()
+        args.macos = False
+        with self.assertRaises(ValueError):
+            self.invoke(args, files, listing)
+        self.assertFalse(Path(args.target).exists())
 
     def test_native_windows_sbom_name_binding(self):
         archive = 'example_v1.2.3_windows_amd64.msi'
@@ -306,17 +314,18 @@ class HandoffTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(raw))
         return path, 'sha256:' + hashlib.sha256(config).hexdigest()
 
-    def all_fixture(self, brew=False, msi=False, docker=False, lambda_=False):
+    def all_fixture(self, brew=False, msi=False, docker=False, lambda_=False, macos=True):
         raw_root = self.root / '_raw'
         raw_root.mkdir()
         env = {**os.environ, 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
                'VERIFIED_ROOT': str(self.root / 'verified'),
                **{key: str(value).lower() for key, value in (
-                   ('BREW_ENABLED', brew), ('MSI_ENABLED', msi), ('PUBLIC_IMAGE', docker), ('LAMBDA_IMAGE', lambda_))}}
+                   ('BREW_ENABLED', brew), ('MSI_ENABLED', msi), ('PUBLIC_IMAGE', docker), ('LAMBDA_IMAGE', lambda_),
+                   ('MACOS_ENABLED', macos))}}
         descriptors = {}
         producers = ['binaries'] + (['windows'] if msi else []) + (['docker'] if docker or lambda_ else [])
         for producer in producers:
-            args, files, _ = self.fixture(producer, brew=brew, docker=docker, lambda_=lambda_)
+            args, files, _ = self.fixture(producer, brew=brew, docker=docker, lambda_=lambda_, macos=macos)
             for name, enabled, fixture in (('public.oci.tar', docker, self.public_image_fixture),
                                             ('lambda.docker.tar', lambda_, self.lambda_image_fixture)):
                 if producer == 'docker' and enabled:
@@ -339,7 +348,7 @@ class HandoffTests(unittest.TestCase):
                               cwd=self.root, env=env, capture_output=True, text=True)
 
     def test_verify_all_enabled_inventory_and_trusted_descriptors(self):
-        for options in itertools.product((False, True), repeat=4):
+        for options in itertools.product((False, True), repeat=5):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
                 self.root = Path(temporary)
                 env, descriptors = self.all_fixture(*options)
@@ -351,7 +360,7 @@ class HandoffTests(unittest.TestCase):
                     {'docker'} if options[2] or options[3] else set())
                 self.assertEqual({p.name for p in target.iterdir()}, expected)
                 for producer in expected - {'image-descriptors.json'}:
-                    names = inventory(producer, 'example', 'v1.2.3', options[0], options[2], options[3])
+                    names = inventory(producer, 'example', 'v1.2.3', options[0], options[2], options[3], options[4])
                     self.assertEqual({p.name for p in (target / producer).iterdir()}, names)
 
     def test_verify_all_never_emits_trusted_result_on_partial_or_invalid_handoffs(self):

@@ -757,7 +757,7 @@ exit $LASTEXITCODE
             "validate-inputs": "",
             "determine-workflows-ref": "",
             "release-preflight": "go",
-            "goreleaser-binaries": "go,gon,syft,goreleaser",
+            "goreleaser-binaries": "${{ inputs.macos && 'go,gon,syft,goreleaser' || 'go,syft,goreleaser' }}",
             "goreleaser-windows": "go,syft,goreleaser-pro",
             "goreleaser-docker": "go,goreleaser",
             "publish-release-manifest": "go",
