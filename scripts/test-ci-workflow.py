@@ -74,7 +74,7 @@ class RepositoryCiTest(unittest.TestCase):
         workflow = load_yaml(".github/workflows/regression.yaml")
         steps = workflow["jobs"]["verify"]["steps"]
         setup = next(step for step in steps if step.get("name") == "Set up Go")
-        self.assertEqual(setup["with"]["go-version-file"], "baton-regression/go.mod")
+        self.assertEqual(setup["with"]["go-version-file"], "${{ inputs.connector }}/go.mod")
         overrides = [step for step in steps if "GOTOOLCHAIN" in step.get("env", {})]
         self.assertEqual(len(overrides), 3)
         self.assertEqual({step["name"] for step in overrides},
