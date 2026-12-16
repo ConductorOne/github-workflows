@@ -156,7 +156,9 @@ jobs:
         id: work
         run: |
           set -euo pipefail
-          work_dir="$(mktemp -d "$RUNNER_TEMP/regression-work.XXXXXX")"
+          # Embedded configs may locate connector source via ../baton-<name>.
+          # Keep the analysis directory beside the checkout, not the executable.
+          work_dir="$(mktemp -d "$GITHUB_WORKSPACE/regression-work.XXXXXX")"
           mkdir "$work_dir/bin" "$work_dir/reports"
           echo "path=$work_dir" >> "$GITHUB_OUTPUT"
 

@@ -48,9 +48,11 @@ verification when `connector` is non-empty. The regression job:
 
 The verifier uses its embedded configurations and axioms; no verifier source
 checkout or build tags are needed. Its executable stays in fresh runner storage,
-separate from the connector checkout, build output, and reports. The job creates
-the reports directory and runs with only `contents: read`, including on fork pull
-requests. It receives no secrets.
+separate from the connector checkout, build output, and reports. The analysis
+working directory is a sibling of the connector checkout, preserving relative
+`repo_path` values such as Brex's `../baton-brex`; the executable stays outside
+the workspace. The job creates the reports directory and runs with only
+`contents: read`, including on fork pull requests. It receives no secrets.
 
 The selected version is logged, written to the step summary, and exposed as
 `regression.yaml`'s `verifier-version` output. Pointer, download, signature, and

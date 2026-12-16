@@ -21,7 +21,16 @@ ISSUER = "https://token.actions.githubusercontent.com"
 VERSION = "v1.2.3"
 BINARY = b'''#!/usr/bin/env bash
 if [[ "$1" == batch-nilcheck ]]; then
-  echo '[WARN] fixture warning'
+  # Model embedded configs such as brex.yaml's repo_path: ../baton-brex.
+  source="../baton-$3/nilcheck-fixture.go"
+  if [[ ! -f "$source" ]]; then
+    echo '[SKIP] repo not found'
+    exit 0
+  fi
+  realpath "$source" > "$FIXTURE/nilcheck-source"
+  if grep -q 'var pointer \\*int' "$source"; then
+    echo '[WARN] fixture warning'
+  fi
   echo '[CLEAN] fixture clean'
   exit 1
 fi
@@ -55,6 +64,7 @@ class RegressionWorkflowTests(unittest.TestCase):
         self.bin.mkdir()
         self.runner = self.root / "runner"
         self.runner.mkdir()
+        (self.root / "workspace").mkdir()
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         FIXTURE=str(self.root), RUNNER_TEMP=str(self.runner),
                         GITHUB_OUTPUT=str(self.root / "output"),
@@ -195,6 +205,9 @@ if bundle["digest"] != hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdi
         result = self.run_step("verify", VERDICT="fail", **env)
         self.assertEqual(result.returncode, 7, result.stdout)
         self.assertEqual(self.outputs()["status"], "fail")
+        checkout = self.root / "workspace/baton-test"
+        checkout.mkdir()
+        (checkout / "nilcheck-fixture.go").write_text("package test\nvar pointer *int\n")
         result = self.run_step("nilcheck", **env)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("1 connectors with warnings", result.stdout)
@@ -207,6 +220,34 @@ if bundle["digest"] != hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdi
         self.assertIn("**Axiom Coverage:** 96.5%", summary)
         self.assertIn("- Clean: 1", summary)
         self.assertIn("- Warnings: 1", summary)
+
+    def test_nilcheck_resolves_brex_source_as_checkout_sibling(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        verifier = Path(self.outputs()["path"])
+        result = self.run_step("work")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        work = Path(self.outputs()["path"])
+        checkout = self.root / "workspace/baton-brex"
+        checkout.mkdir()
+        source = checkout / "nilcheck-fixture.go"
+        source.write_text("package brex\nvar pointer *int\n")
+        result = self.run_step("nilcheck", PWD=str(work), CONNECTOR="baton-brex", VERIFIER=str(verifier))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 connectors with warnings", result.stdout)
+        self.assertEqual((self.root / "nilcheck-source").read_text().strip(), str(source))
+        self.assertNotIn("[SKIP]", (work / "reports/nilcheck.log").read_text())
+        self.assertEqual(verifier.parent.parent, self.runner)
+        self.assertNotEqual(verifier.parent, work)
+
+        # Reproduce the old temporary-directory layout: relative source lookup
+        # skips the connector and cannot produce the expected warning.
+        wrong_work = self.runner / "regression-work"
+        (wrong_work / "reports").mkdir(parents=True)
+        result = self.run_step("nilcheck", PWD=str(wrong_work), CONNECTOR="baton-brex", VERIFIER=str(verifier))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("0 connectors with warnings", result.stdout)
+        self.assertIn("[SKIP] repo not found", (wrong_work / "reports/nilcheck.log").read_text())
 
     def test_altered_archive_fails_signature_before_unpacking(self):
         with (self.root / "archive").open("ab") as target:
