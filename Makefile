@@ -28,6 +28,7 @@ test-scripts:
 	python3 scripts/test-release-config-templates.py
 	python3 scripts/test-release-macos.py
 	python3 scripts/test-release-tokens.py
+	python3 scripts/test-regression-workflow.py
 	python3 scripts/test-release-isolation.py
 	python3 scripts/test-release-handoff.py
 	python3 scripts/test-build-release-images.py

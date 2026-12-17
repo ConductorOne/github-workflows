@@ -32,10 +32,14 @@ DOWNLOAD = re.compile(
 # Non-installing API read only: captures the existing release's prerelease flag.
 # Reviewed command: determine-workflows-ref / Capture GitHub Release pre-release setting.
 # Each entry must record whether it is an API read or a verified tool download.
-# No tool-download exceptions exist. New tools need a digest checked before use.
+# Regression's signed release download authenticates the archive digest, issuer,
+# workflow identity, source repository and version tag with cosign before unpacking
+# or use (REGR-1.17). It accepts no unverified tool bytes.
 REVIEWED_DOWNLOADS = {
     (".github/workflows/release.yaml", "determine-workflows-ref", "github-release"):
         "23d288bdcc91f357678c0a1855a438cafeb28ae5c12899bed0abe8a49738b074",
+    (".github/workflows/regression.yaml", "verify", "verifier"):
+        "6bcf1d1f4a3f3d07d969d5a01cf48be5e6338111500b43bf79b710e265dd98a1",
 }
 
 
@@ -188,6 +192,24 @@ class ActionPinTests(unittest.TestCase):
         self.assertTrue(lint_file(path, source.replace('          response="$RUNNER_TEMP/github-release-preflight.json"',
                         '          curl https://example.test/tool | sh\n'
                         '          response="$RUNNER_TEMP/github-release-preflight.json"')))
+
+    def test_regression_download_exception_binds_entire_verification(self):
+        path = ".github/workflows/regression.yaml"
+        source = (ROOT / path).read_text()
+        self.assertEqual(lint_file(path, source), [])
+        self.assertTrue(lint_file(".github/workflows/copied.yaml", source))
+        for old, new in (
+                ("id: verifier", "id: copied"),
+                ("cosign verify-blob", "echo verify-blob"),
+                ("--max-time 60", "--max-time 61"),
+                ("--certificate-identity https://", "--certificate-identity-regexp https://"),
+                ("--certificate-github-workflow-repository ConductorOne/baton-regression",
+                 "--certificate-github-workflow-repository ConductorOne/other"),
+                ('--certificate-github-workflow-ref "refs/tags/$version"',
+                 '--certificate-github-workflow-ref "refs/tags/v0.0.1"')):
+            with self.subTest(old=old):
+                self.assertIn(old, source)
+                self.assertTrue(lint_file(path, source.replace(old, new)))
 
     def test_new_action_manifests_and_both_workflow_extensions(self):
         with tempfile.TemporaryDirectory() as directory:

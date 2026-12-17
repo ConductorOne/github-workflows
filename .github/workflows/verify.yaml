@@ -29,13 +29,6 @@ jobs:
         repository: ${{ github.event.repository.full_name }}
         fetch-depth: 0
         ref: ${{ inputs.ref }}
-    - name: Configure git for private modules
-      env:
-        TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
-      run: |
-        if [ -n "$TOKEN" ]; then
-          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
-        fi
     - name: Install Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
@@ -63,13 +56,6 @@ jobs:
           repository: ${{ github.event.repository.full_name }}
           fetch-depth: 0
           ref: ${{ inputs.ref }}
-      - name: Configure git for private modules
-        env:
-          TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$TOKEN" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
-          fi
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -143,5 +129,3 @@ jobs:
     uses: ./.github/workflows/regression.yaml
     with:
       connector: ${{ inputs.connector }}
-    secrets:
-      RELENG_GITHUB_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}

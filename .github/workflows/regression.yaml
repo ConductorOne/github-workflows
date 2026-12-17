@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       connector:
-        description: 'Connector name (e.g., okta, github, slack)'
+        description: 'Connector name (e.g., baton-okta, baton-github, baton-slack)'
         required: true
         type: string
       connector-ref:
@@ -32,10 +32,6 @@ on:
         required: false
         type: boolean
         default: false
-    secrets:
-      RELENG_GITHUB_TOKEN:
-        description: 'GitHub token with access to private ConductorOne repos'
-        required: false
     outputs:
       status:
         description: 'Verification status (pass/fail)'
@@ -46,31 +42,125 @@ on:
       branch-coverage:
         description: 'Branch coverage achieved'
         value: ${{ jobs.verify.outputs.branch-coverage }}
+      verifier-version:
+        description: 'Released baton-regression version selected for this run'
+        value: ${{ jobs.verify.outputs.verifier-version }}
 
 jobs:
   verify:
     name: Verify ${{ inputs.connector }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       status: ${{ steps.verify.outputs.status }}
       axiom-coverage: ${{ steps.verify.outputs.axiom-coverage }}
       branch-coverage: ${{ steps.verify.outputs.branch-coverage }}
+      verifier-version: ${{ steps.verifier.outputs.version }}
 
     steps:
       - name: Validate connector input
+        env:
+          CONNECTOR: ${{ inputs.connector }}
         run: |
-          CONNECTOR="${{ inputs.connector }}"
+          set -euo pipefail
           if [[ ! "$CONNECTOR" =~ ^baton-[a-zA-Z0-9_-]+$ ]]; then
             echo "::error::Invalid connector name: must match baton-<name> with alphanumeric/hyphens/underscores"
             exit 1
           fi
 
-      - name: Checkout baton-regression
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          repository: ConductorOne/baton-regression
-          token: ${{ secrets.RELENG_GITHUB_TOKEN || github.token }}
-          path: baton-regression
+          cosign-release: v2.6.6
+
+      - name: Download and verify released baton-regression
+        id: verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          verifier_dir="$(mktemp -d "$RUNNER_TEMP/regression-verifier.XXXXXX")"
+          base='https://dist.conductorone.com/releases/ConductorOne/baton-regression'
+          curl_args=(--disable --fail --silent --show-error --location
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60)
+
+          if ! curl "${curl_args[@]}" "$base/index.json" -o "$verifier_dir/index.json"; then
+            echo '::error::Verifier pointer read failed: could not download baton-regression/index.json'
+            exit 1
+          fi
+          if ! version="$(python3 - "$verifier_dir/index.json" <<'PY'
+          import json
+          import re
+          import sys
+
+          try:
+              with open(sys.argv[1]) as source:
+                  version = json.load(source)["channels"]["latest"]
+          except (OSError, ValueError, KeyError, TypeError) as error:
+              sys.exit(f"Verifier pointer read failed: {error}")
+          if not isinstance(version, str) or not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+              sys.exit(f"Verifier pointer rejected: expected vX.Y.Z, found {json.dumps(version)}")
+          print(version)
+          PY
+          )"; then
+            echo '::error::Verifier pointer read failed: channels.latest must be a final vX.Y.Z version'
+            exit 1
+          fi
+          echo "Verifier version: $version"
+          echo "**Verifier version:** $version" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          archive="$verifier_dir/baton-regression.tar.gz"
+          url="$base/$version/baton-regression-$version-linux-amd64.tar.gz"
+          if ! curl "${curl_args[@]}" "$url" -o "$archive" ||
+             ! curl "${curl_args[@]}" "$url.sigstore.json" -o "$archive.sigstore.json"; then
+            echo "::error::Verifier download failed for $version"
+            exit 1
+          fi
+          if ! cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity https://github.com/ConductorOne/github-workflows/.github/workflows/release.yaml@refs/tags/v4 \
+            --certificate-github-workflow-repository ConductorOne/baton-regression \
+            --certificate-github-workflow-ref "refs/tags/$version" \
+            "$archive"; then
+            echo "::error::Verifier signature verification failed for $version"
+            exit 1
+          fi
+          if ! python3 - "$archive" "$verifier_dir/baton-regression" <<'PY'
+          import os
+          import shutil
+          import sys
+          import tarfile
+
+          try:
+              with tarfile.open(sys.argv[1], "r:gz") as archive:
+                  entries = archive.getmembers()
+                  if (len(entries) != 1 or entries[0].name != "baton-regression"
+                          or entries[0].type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                          or entries[0].issparse()):
+                      sys.exit("Verifier archive rejected: expected only the regular file baton-regression")
+                  with archive.extractfile(entries[0]) as source, open(sys.argv[2], "xb") as target:
+                      shutil.copyfileobj(source, target)
+              os.chmod(sys.argv[2], 0o500)
+          except (OSError, tarfile.TarError) as error:
+              sys.exit(f"Verifier archive rejected: {error}")
+          PY
+          then
+            echo "::error::Verifier archive check failed for $version"
+            exit 1
+          fi
+          echo "path=$verifier_dir/baton-regression" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare connector build and reports directories
+        id: work
+        run: |
+          set -euo pipefail
+          # Embedded configs may locate connector source via ../baton-<name>.
+          # Keep the analysis directory beside the checkout, not the executable.
+          work_dir="$(mktemp -d "$GITHUB_WORKSPACE/regression-work.XXXXXX")"
+          mkdir "$work_dir/bin" "$work_dir/reports"
+          echo "path=$work_dir" >> "$GITHUB_OUTPUT"
 
       - name: Checkout connector
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,150 +168,114 @@ jobs:
           repository: ${{ inputs.connector-repo || github.repository }}
           ref: ${{ inputs.connector-ref || github.sha }}
           path: ${{ inputs.connector }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: baton-regression/go.mod
-          cache-dependency-path: |
-            baton-regression/go.sum
-            ${{ inputs.connector }}/go.sum
-
-      - name: Build baton-regression
-        working-directory: baton-regression
-        run: |
-          go build -tags "sqlmock,satsolver" \
-            -o bin/baton-regression \
-            ./cmd/baton-regression
+          go-version-file: ${{ inputs.connector }}/go.mod
+          cache-dependency-path: ${{ inputs.connector }}/go.sum
 
       - name: Build connector
         working-directory: ${{ inputs.connector }}
         env:
-          # setup-go v7 exports local; preserve auto-selection for a newer connector module.
           GOTOOLCHAIN: auto
+          CONNECTOR: ${{ inputs.connector }}
+          WORK_DIR: ${{ steps.work.outputs.path }}
         run: |
-          CONNECTOR_NAME="${{ inputs.connector }}"
-          # Handle both "okta" and "baton-okta" formats
-          if [[ ! "$CONNECTOR_NAME" =~ ^baton- ]]; then
-            BINARY_NAME="baton-$CONNECTOR_NAME"
-          else
-            BINARY_NAME="$CONNECTOR_NAME"
-          fi
-          go build -o ../baton-regression/bin/$BINARY_NAME ./cmd/$BINARY_NAME
+          set -euo pipefail
+          go build -o "$WORK_DIR/bin/$CONNECTOR" "./cmd/$CONNECTOR"
 
       - name: Run verification
         id: verify
-        working-directory: baton-regression
+        working-directory: ${{ steps.work.outputs.path }}
         env:
-          # setup-go v7 exports local; verification loads/builds the potentially newer connector module.
+          # Verification may load/build the connector module through Go.
           GOTOOLCHAIN: auto
+          CONNECTOR: ${{ inputs.connector }}
+          MAX_PROBES: ${{ inputs.max-probes }}
+          VERBOSE: ${{ inputs.verbose }}
+          VERIFIER: ${{ steps.verifier.outputs.path }}
         run: |
+          set -euo pipefail
+          CONFIG_NAME="${CONNECTOR#baton-}"
+          ARGS=(--binary "$PWD/bin/$CONNECTOR"
+            --source "$GITHUB_WORKSPACE/$CONNECTOR"
+            --max-probes "$MAX_PROBES" --target-coverage 95)
+          if [ "$VERBOSE" = "true" ]; then
+            ARGS+=(-v)
+          fi
+
+          echo "Running: $VERIFIER verify ${ARGS[*]} $CONFIG_NAME"
           set +e
-
-          CONNECTOR_NAME="${{ inputs.connector }}"
-          # Normalize connector name (remove baton- prefix for config lookup)
-          if [[ "$CONNECTOR_NAME" =~ ^baton- ]]; then
-            CONFIG_NAME="${CONNECTOR_NAME#baton-}"
-          else
-            CONFIG_NAME="$CONNECTOR_NAME"
-          fi
-
-          BINARY_NAME="baton-$CONFIG_NAME"
-
-          ARGS="--binary ./bin/$BINARY_NAME"
-          ARGS="$ARGS --source ../${{ inputs.connector }}"
-          ARGS="$ARGS --max-probes ${{ inputs.max-probes }}"
-          ARGS="$ARGS --target-coverage 95"
-
-          if [ "${{ inputs.verbose }}" = "true" ]; then
-            ARGS="$ARGS -v"
-          fi
-
-          echo "Running: ./bin/baton-regression verify $ARGS $CONFIG_NAME"
-          ./bin/baton-regression verify $ARGS $CONFIG_NAME 2>&1 | tee ./reports/verification.log
+          "$VERIFIER" verify "${ARGS[@]}" "$CONFIG_NAME" 2>&1 | tee ./reports/verification.log
           EXIT_CODE=${PIPESTATUS[0]}
+          set -e
 
-          # Parse results from log
+          # Preserve the verifier's verdict and coverage reporting.
           if grep -q "Verification PASSED" ./reports/verification.log; then
             STATUS="pass"
           else
             STATUS="fail"
           fi
-
-          # Extract coverage from log
           AXIOM_COV=$(grep -oP 'Axiom Coverage: \K[\d.]+' ./reports/verification.log | tail -1 || echo "0")
           BRANCH_COV=$(grep -oP 'Branch Coverage: \K[\d.]+' ./reports/verification.log | tail -1 || echo "0")
-
-          echo "status=$STATUS" >> $GITHUB_OUTPUT
-          echo "axiom-coverage=$AXIOM_COV" >> $GITHUB_OUTPUT
-          echo "branch-coverage=$BRANCH_COV" >> $GITHUB_OUTPUT
-
-          exit $EXIT_CODE
+          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          echo "axiom-coverage=$AXIOM_COV" >> "$GITHUB_OUTPUT"
+          echo "branch-coverage=$BRANCH_COV" >> "$GITHUB_OUTPUT"
+          exit "$EXIT_CODE"
 
       - name: Run nil pointer analysis
         id: nilcheck
         if: ${{ !inputs.skip-nilcheck }}
-        working-directory: baton-regression
+        working-directory: ${{ steps.work.outputs.path }}
         env:
-          # setup-go v7 exports local; nil analysis may load the newer connector module.
           GOTOOLCHAIN: auto
+          CONNECTOR: ${{ inputs.connector }}
+          VERIFIER: ${{ steps.verifier.outputs.path }}
         run: |
-          set +e
-
-          CONNECTOR_NAME="${{ inputs.connector }}"
-          if [[ "$CONNECTOR_NAME" =~ ^baton- ]]; then
-            CONFIG_NAME="${CONNECTOR_NAME#baton-}"
-          else
-            CONFIG_NAME="$CONNECTOR_NAME"
-          fi
-
-          ./bin/baton-regression batch-nilcheck \
-            -connector $CONFIG_NAME \
-            -verbose > ./reports/nilcheck.log 2>&1
-
-          # Count warnings
-          WARNINGS=$(grep -c "\[WARN\]" ./reports/nilcheck.log || echo "0")
+          set -euo pipefail
+          # Nil-check warnings remain informational, not a failure gate.
+          "$VERIFIER" batch-nilcheck \
+            -connector "${CONNECTOR#baton-}" \
+            -verbose > ./reports/nilcheck.log 2>&1 || true
+          WARNINGS=$(grep -c "\[WARN\]" ./reports/nilcheck.log || true)
           echo "Nil check found $WARNINGS connectors with warnings"
 
-          # Don't fail on nilcheck warnings - just report them
-          exit 0
-
       - name: Upload reports
-        if: always()
+        if: always() && steps.work.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-report-${{ inputs.connector }}
           path: |
-            baton-regression/reports/verification.log
-            baton-regression/reports/nilcheck.log
+            ${{ steps.work.outputs.path }}/reports/verification.log
+            ${{ steps.work.outputs.path }}/reports/nilcheck.log
           retention-days: 30
 
       - name: Post summary
-        if: always()
-        working-directory: baton-regression
+        if: always() && steps.work.outcome == 'success'
+        working-directory: ${{ steps.work.outputs.path }}
+        env:
+          CONNECTOR: ${{ inputs.connector }}
+          STATUS: ${{ steps.verify.outputs.status }}
+          AXIOM_COV: ${{ steps.verify.outputs.axiom-coverage }}
+          BRANCH_COV: ${{ steps.verify.outputs.branch-coverage }}
         run: |
-          echo "## Verification Results: ${{ inputs.connector }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          STATUS="${{ steps.verify.outputs.status }}"
-          AXIOM_COV="${{ steps.verify.outputs.axiom-coverage }}"
-          BRANCH_COV="${{ steps.verify.outputs.branch-coverage }}"
-
+          set -euo pipefail
+          echo "## Verification Results: $CONNECTOR" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ "$STATUS" = "pass" ]; then
-            echo "**Status:** :white_check_mark: PASS" >> $GITHUB_STEP_SUMMARY
+            echo "**Status:** :white_check_mark: PASS" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "**Status:** :x: FAIL" >> $GITHUB_STEP_SUMMARY
+            echo "**Status:** :x: FAIL" >> "$GITHUB_STEP_SUMMARY"
           fi
-
-          echo "**Axiom Coverage:** ${AXIOM_COV}%" >> $GITHUB_STEP_SUMMARY
-          echo "**Branch Coverage:** ${BRANCH_COV}%" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # Add nilcheck summary if available
+          echo "**Axiom Coverage:** ${AXIOM_COV}%" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Branch Coverage:** ${BRANCH_COV}%" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f ./reports/nilcheck.log ]; then
-            WARNINGS=$(grep -c "\[WARN\]" ./reports/nilcheck.log || echo "0")
-            CLEAN=$(grep -c "\[CLEAN\]" ./reports/nilcheck.log || echo "0")
-            echo "### Static Analysis (Nil Check)" >> $GITHUB_STEP_SUMMARY
-            echo "- Clean: $CLEAN" >> $GITHUB_STEP_SUMMARY
-            echo "- Warnings: $WARNINGS" >> $GITHUB_STEP_SUMMARY
+            WARNINGS=$(grep -c "\[WARN\]" ./reports/nilcheck.log || true)
+            CLEAN=$(grep -c "\[CLEAN\]" ./reports/nilcheck.log || true)
+            echo "### Static Analysis (Nil Check)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Clean: $CLEAN" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Warnings: $WARNINGS" >> "$GITHUB_STEP_SUMMARY"
           fi
