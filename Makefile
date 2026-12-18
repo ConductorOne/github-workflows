@@ -26,6 +26,7 @@ test-scripts:
 	bash scripts/test-derive-iam-role-name.sh
 	bash scripts/test-normalize-release-options.sh
 	python3 scripts/test-release-config-templates.py
+	python3 scripts/test-catalog-release-archive.py
 	python3 scripts/test-release-macos.py
 	python3 scripts/test-release-tokens.py
 	python3 scripts/test-regression-workflow.py

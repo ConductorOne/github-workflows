@@ -100,6 +100,24 @@ The GoReleaser Pro licence remains the named exception in this build job;
 it is not a publishing or signing credential. Both artifacts require SPDX
 documents. Windows signing here means neither Sigstore nor Authenticode.
 
+### Archive SBOM scanning
+
+Linux, Darwin and Windows archive hooks use
+`scripts/catalog-release-archive.sh`. Syft 1.42.3's `mholt/archives` dependency
+can misidentify a `.br` substring (for example, `.brew1` in a prerelease tag)
+as Brotli and fail with `brotli: CL_SPACE`. Detection order can make this
+intermittent; adding a `file:` prefix does not fix it.
+
+The helper copies the unchanged archive into a private temporary directory and
+scans a relative `archive.tar.gz` or `archive.zip` name with `--from local-file`.
+Archive extraction and Go dependency discovery remain enabled, along with
+GoReleaser's file metadata cataloger and `--enrich all`. The SPDX source name
+remains the original archive name and its source checksum covers the same
+bytes; source-path metadata refers to the temporary scan name. Output filenames,
+handoff inventories and signing/verification are unchanged. A scan failure
+propagates without retries or a replacement document, and temporary copies are
+removed. MSI scanning is unchanged.
+
 ### goreleaser-docker (Linux)
 
 `goreleaser build` compiles binaries; `scripts/build-release-images.sh`

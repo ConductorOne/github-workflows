@@ -36,6 +36,13 @@ sboms:
     artifacts: archive
     ids:
       - windows-archive
+    cmd: bash
+    args:
+      - "../../_workflows/scripts/catalog-release-archive.sh"
+      - "{{ .Env.artifact }}"
+      - "{{ .Env.document }}"
+    env:
+      - SYFT_FILE_METADATA_CATALOGER_ENABLED=true
   - id: sbom-msi
     artifacts: installer
     ids:

@@ -77,6 +77,32 @@ Use fresh `v0.0.1-test.g1.N` tags on the throwaway caller branch.
 - Offline `test-release-macos.py`, handoff, publication, provenance, isolation
   and token tests cover both layouts, missing credentials and false macOS claims.
 
+## Archive SBOM regression
+
+`python3 scripts/test-catalog-release-archive.py` executes the rendered Linux,
+Darwin and Windows archive hooks from GoReleaser's `dist` working directory
+with a stub Syft. It checks unchanged bytes, source names, document destinations,
+file-metadata settings, cleanup and failure propagation.
+
+For the real-tool smoke, put Go on `PATH` and run:
+
+```bash
+SYFT_ARCHIVE_SMOKE=/absolute/path/to/checksum-verified/syft \
+  python3 scripts/test-catalog-release-archive.py
+```
+
+Use the locked Syft version (1.42.3). The test builds an offline Go executable
+with a local module dependency, packages it in `.tar.gz` and `.zip` archives
+whose names contain `.brew1`, then scans each rendered archive hook three times.
+SPDX must retain the original archive name and checksum and include the Go
+dependency and standard library. Remote license lookup is disabled only for the
+synthetic fixture; production keeps `--enrich all`. This proves actual
+archive-content discovery, not remote enrichment or merely a zero exit code.
+Without `SYFT_ARCHIVE_SMOKE`, this real-tool test
+is explicitly skipped; it is not provider or deployed release acceptance.
+A fresh authorized canary is still needed to exercise hosted GoReleaser,
+Apple/Windows tooling, handoffs and publication end to end.
+
 ## Needs-driver: live Lambda execution (merge gate)
 
 Publishing an image and matching its registry digest does **not** prove it runs
