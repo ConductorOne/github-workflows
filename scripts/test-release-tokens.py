@@ -56,7 +56,7 @@ class ReleaseTokenTest(unittest.TestCase):
             self.assertIs(call["inputs"][name]["required"], False)
             self.assertEqual(call["inputs"][name]["type"], kind)
             self.assertEqual(call["inputs"][name]["default"], default)
-        self.assertIs(call["secrets"]["RELENG_GITHUB_TOKEN"]["required"], False)
+        self.assertNotIn("RELENG_GITHUB_TOKEN", call["secrets"])
         jobs = json.dumps(self.workflow["jobs"])
         for reference in ("inputs.brew", "outputs.brew_tap", "secrets.RELENG_GITHUB_TOKEN",
                           "publish-homebrew-formula.sh"):
