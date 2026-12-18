@@ -30,8 +30,7 @@ const signerSteps = [
   'Publish sign promote and attest verified public image',
   'Configure artifacts AWS credentials via OIDC',
   'Finalize sign and upload manifest and artifacts',
-  'Publish GitHub release',
-  'Publish Homebrew formula'
+  'Publish GitHub release'
 ]
 
 function refuse(reason) {

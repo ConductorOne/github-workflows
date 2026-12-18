@@ -32,22 +32,19 @@ Validates workflow inputs before proceeding:
 - Ensures `docker_extra_files` is only used when `dockerfile_template` is set
 - Ensures `GORELEASER_PRO_KEY` is provided when `msi: true`
 - Ensures all four Apple secrets are present when `macos: true`
-- Ensures `RELENG_GITHUB_TOKEN` is present when `brew: true`
-- Rejects `macos: false` with `brew: true`, after the missing-token check
 
-Linux-only callers must explicitly set `brew: false` (its default is `true`).
-The tap publisher replaces the whole formula rather than merging platforms;
-this guard prevents a Linux-only release from removing existing macOS support,
-even when a valid tap token is supplied.
+`brew`, `brew_tap`, and `RELENG_GITHUB_TOKEN` are optional compatibility
+declarations, accepted but unused. Neither Homebrew inputs nor the token are
+validated or forwarded, including for Linux-only releases.
 
-The Apple secrets and tap token are optional `workflow_call` declarations.
+The Apple secrets are optional `workflow_call` declarations.
 Validation receives only presence booleans, never secret values. Missing
 credentials for an enabled feature fail before any build, rather than silently
 omitting Apple signing. `DATADOG_API_KEY` remains required.
 
 ### determine-workflows-ref
 
-Resolves the exact SHA of the shared workflow, then uses the pinned workflow source to normalize `go_main_package` and `brew_tap`. An omitted main package becomes `./cmd/<repository-name>`; a root package uses `./`. The workflow rejects non-relative package paths and tap values containing a path separator. The pinned reference is embedded in all provenance attestations, ensuring verifiability.
+Resolves the exact SHA of the shared workflow, then uses the pinned workflow source to normalize `go_main_package`. An omitted main package becomes `./cmd/<repository-name>`; a root package uses `./`. The workflow rejects non-relative package paths. The pinned reference is embedded in all provenance attestations, ensuring verifiability.
 
 Before any publishing job can run, this job checks the runner-attested
 `${{ job.workflow_ref }}` and caller `${{ github.repository }}`. Production
@@ -84,7 +81,7 @@ code that compromises this build can use the Developer ID, but cannot obtain
 the separate Sigstore provenance identity or publishing roles. This is not a
 claim that build jobs have no signing authority at all.
 Module-version verification stays after compilation. GoReleaser renders notes
-and the formula without publishing either.
+without publishing them; it no longer renders Homebrew formulas.
 
 With `macos: false`, the same read-only, non-OIDC job runs on `ubuntu-latest`
 instead of `macos-latest-xlarge`. It installs no gon, renders no gon config,
@@ -191,23 +188,10 @@ assets fail. New releases use the tag as title, verified notes as a file and
 the prerelease flag captured by `determine-workflows-ref` (absent means false).
 Signed dist checksums also cover the enabled Windows zip/MSI.
 
-The existing Homebrew publisher is the final step, only for `brew: true`.
-`FORMULA_FILE` points directly at verified staging. `RELENG_GITHUB_TOKEN`
-remains the owner's explicit temporary exception; there is no new tap pull
-model or credential in this package.
-
-The formula remains an untrusted build output, just like the compiled
-archives: its name, size and digest are verified, not the safety of its Ruby.
-The signer never evaluates, sources or installs it; the publisher base64-encodes
-the verified file as Contents API data. Consumers still execute the formula
-when using Homebrew, so compromised connector builds can distribute malicious
-Ruby as well as malicious binaries. This residual consumer-code risk is
-intentional under the approved HB-1 requirement to publish the exact verified
-formula with the existing publisher/token. Regenerating from a trusted template
-would change that approved contract and is not silently substituted here.
-This boundary protects the signing/publishing identity; it does not claim to
-make caller-produced formulas safe. The Homebrew pull-model follow-up remains
-separate.
+GitHub publication is the final publishing step. Homebrew formulas are neither
+rendered nor included in handoffs; a handoff containing a formula is rejected
+as an unexpected file. No job consumes `RELENG_GITHUB_TOKEN`. Homebrew
+generation is separate from the fleet release workflow.
 
 ### record-registry-api
 
@@ -240,10 +224,10 @@ Post-release validation (non-blocking):
 
 | Jobs | Explicit grants | Stored-secret exceptions |
 | --- | --- | --- |
-| validate-inputs | contents: read | Only tests whether the Windows licence exists |
+| validate-inputs | contents: read | Only tests whether the Windows licence and enabled Apple secrets exist |
 | determine-workflows-ref | contents: read, actions: read | None |
 | release-preflight, goreleaser-binaries, goreleaser-windows, goreleaser-docker | contents: read | Four Apple secrets in binaries; GoReleaser licence in Windows |
-| publish-release-manifest | contents: write, actions: read, id-token: write | Homebrew token, last step only |
+| publish-release-manifest | contents: write, actions: read, id-token: write | None |
 | verify-release, record-registry-api | contents: read, id-token: write | None |
 | notify-release-failure | contents: read, actions: read, checks: read | Datadog key |
 
@@ -271,8 +255,7 @@ Release reads have no untrusted cross-run write channel:
   promotion command updates it as convenience metadata only. Neither signing
   nor manifest identity reads `latest`. Candidate tags include run and attempt.
 - S3 release keys and version identity are no-overwrite. GitHub release assets
-  are compared before an existing asset is skipped. Homebrew writes retry a
-  concurrent branch update, using only the verified formula file.
+  are compared before an existing asset is skipped.
 - Artifacts are readable by repository readers, not run-private. The Lambda
   archive contains only the compiled connector and public base-image content,
   no credentials or runtime configuration; its code is already available to
@@ -426,7 +409,7 @@ unchanged (including the action's own retries).
 Before `Publication started`, re-run **failed jobs only**: successful builds'
 artifact ids remain reusable within retention. After that marker a person
 must inspect Lambda ECR, Public ECR (version, candidate, latest, signatures
-and attestations), S3, GitHub and Homebrew first; never re-sign published
+and attestations), S3 and GitHub first; never re-sign published
 bytes. The signer rejects a rerun unless every earlier attempt has a complete,
 settled job list and either an explicit skipped signer with no steps or a
 failed signer with the complete expected workflow step inventory, a failure
@@ -494,7 +477,7 @@ Platform:      linux/arm64
 This is installer compatibility evidence, not a production keyless release or
 a native macOS/Windows execution.
 
-### Release and Tap Token Boundaries
+### Release Token Boundaries
 
 The signing job creates the caller repository's GitHub release and uploads its
 archives using `${{ github.token }}`, with `contents: write` granted on that job
@@ -525,19 +508,17 @@ jobs:
     uses: ConductorOne/github-workflows/.github/workflows/release.yaml@v4
 ```
 
-The Homebrew tap token migration is deferred pending an organization administrator:
-provision a short-lived fine-grained `HOMEBREW_TAP_TOKEN` with `contents: write`
-on `conductorone/homebrew-baton` only, and arrange rotation before switching the
-tap step. Until that handoff, the `RELENG_GITHUB_TOKEN` secret declaration and its
-single use in `Publish Homebrew formula` are the only permitted residuals; the
-token is never passed to GoReleaser or metadata reads. This change does not create
-or rotate secrets or alter the tap repository's rules.
+`RELENG_GITHUB_TOKEN` remains only as an optional compatibility declaration.
+No release job references it, including presence validation. This change does
+not create or rotate secrets or alter the tap repository's rules.
 
 Offline tests check job-local permission and token wiring, including negative
 controls for a read-only publishing job and a legacy-token GoReleaser regression.
 They do not prove caller defaults or live uploads. Before rollout, run a
-pre-release canary with Homebrew enabled, verify GitHub assets and the tap write,
+pre-release canary without a Homebrew token, verify GitHub assets,
 then confirm that a deliberately read-only publishing grant rejects the upload.
+Recovery refuses historical attempts whose signer step inventory includes the
+removed Homebrew step; it never infers safety from a different workflow layout.
 
 ### Locked Release Tools
 

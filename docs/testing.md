@@ -58,21 +58,20 @@ Record these outcomes separately:
 
 ## macOS input acceptance (G-1)
 
-Use fresh `v0.0.1-test.g1.N` tags on the throwaway caller branch; do not
-write a production Homebrew tap.
+Use fresh `v0.0.1-test.g1.N` tags on the throwaway caller branch.
 
-- Set `lambda`, `docker`, `msi`, `brew`, and `macos` false and omit all four
+- Set `lambda`, `docker`, `msi`, and `macos` false and omit all four
   Apple secrets and `RELENG_GITHUB_TOKEN`. Confirm the binaries job runs on
   Linux with no gon or Apple steps; exactly two Linux archives reach GitHub
   and dist with checksums/evidence, and the registry records the release.
-- Leave `macos` at its default true, retain the Apple secrets, and keep
-  `brew: false`. Confirm the existing four-archive layout and Apple signing.
+- Leave `macos` at its default true and retain the Apple secrets. Confirm the
+  existing four-archive layout and Apple signing.
 - With `macos: true`, omit Apple secrets: validation must fail before builds
-  or publication. With `brew: true`, omit its token: the same refusal applies.
-- With `macos: false` and `brew: true`, supply the tap token's presence boolean
-  in the offline test: token validation passes, but the subsequent layout
-  validation must fail. Linux-only callers must explicitly set `brew: false`
-  so their formula cannot replace an existing formula's macOS support.
+  or publication.
+- Leave `brew` at its compatibility default true and omit its token in both
+  layouts. Neither Homebrew input nor the token may affect the release.
+  No formula is rendered or handed off, and an injected formula is rejected
+  during verification.
 - Decode binaries and checksums provenance in both successful layouts:
   all sixteen inputs and the actual binary runner must match the invocation.
 - Offline `test-release-macos.py`, handoff, publication, provenance, isolation
@@ -97,7 +96,7 @@ configure new credentials, expand role access or substitute a local Docker run.
 Before publication, successful handoffs survive for seven days. If expired,
 start a fresh release run only after inspecting whether any publication occurred.
 After `Publication started`, inspect Lambda and Public ECR (candidate/version/
-latest/signatures/attestations), S3, GitHub and Homebrew before deciding recovery.
+latest/signatures/attestations), S3 and GitHub before deciding recovery.
 The signer refuses a rerun after any earlier attempt passed the marker or when
 complete history cannot establish that publication did not begin. Only an
 explicit skipped signer or a complete pre-publication failure can recover;

@@ -31,7 +31,7 @@ on:
         required: false
         type: string
         default: "homebrew-baton"
-        description: "ConductorOne Homebrew tap repository name."
+        description: "Deprecated compatibility input; accepted but unused."
       go_source_hygiene:
         required: false
         type: boolean
@@ -71,7 +71,7 @@ on:
         required: false
         type: boolean
         default: true
-        description: "Whether to build and Apple-sign macOS archives alongside Linux archives. Set brew: false when disabling macOS."
+        description: "Whether to build and Apple-sign macOS archives alongside Linux archives."
       msi:
         required: false
         type: boolean
@@ -91,11 +91,11 @@ on:
         required: false
         type: boolean
         default: true
-        description: "Whether to publish a Homebrew formula to the public conductorone/homebrew-baton tap."
+        description: "Deprecated compatibility input; accepted but unused."
     secrets:
       RELENG_GITHUB_TOKEN:
         required: false
-        description: "Temporary Homebrew tap write token only; release assets use the caller job token."
+        description: "Deprecated compatibility secret; accepted but unused."
       APPLE_SIGNING_KEY_P12:
         required: false
       APPLE_SIGNING_KEY_P12_PASSWORD:
@@ -190,24 +190,6 @@ jobs:
             exit 1
           fi
 
-      - name: Validate Homebrew token when brew enabled
-        if: inputs.brew == true
-        env:
-          HAS_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN != '' }}
-        run: |
-          set -euo pipefail
-          if [ "$HAS_TOKEN" != true ]; then
-            echo "::error::RELENG_GITHUB_TOKEN secret is required when brew is true"
-            exit 1
-          fi
-
-      - name: Validate Homebrew requires macos
-        if: inputs.macos == false && inputs.brew == true
-        run: |
-          set -euo pipefail
-          echo "::error::macos=false requires brew=false to preserve macOS support in the Homebrew formula"
-          exit 1
-
       - name: Validate GORELEASER_PRO_KEY when msi enabled
         if: inputs.msi == true
         env:
@@ -227,7 +209,6 @@ jobs:
     outputs:
       ref: ${{ job.workflow_sha }}
       go_main_package: ${{ steps.release-options.outputs.go_main_package }}
-      brew_tap: ${{ steps.release-options.outputs.brew_tap }}
       github_prerelease: ${{ steps.github-release.outputs.prerelease }}
     steps:
       - name: Checkout pinned connector workflows
@@ -310,13 +291,11 @@ jobs:
         shell: bash
         env:
           GO_MAIN_PACKAGE_INPUT: ${{ inputs.go_main_package }}
-          BREW_TAP_INPUT: ${{ inputs.brew_tap }}
           REPOSITORY_NAME: ${{ github.event.repository.name }}
         run: |
           ./scripts/normalize-release-options.sh \
             "$REPOSITORY_NAME" \
-            "$GO_MAIN_PACKAGE_INPUT" \
-            "$BREW_TAP_INPUT" >> "$GITHUB_OUTPUT"
+            "$GO_MAIN_PACKAGE_INPUT" >> "$GITHUB_OUTPUT"
 
       - name: Capture GitHub Release pre-release setting
         id: github-release
@@ -533,7 +512,6 @@ jobs:
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           GO_MAIN_PACKAGE: ${{ needs.determine-workflows-ref.outputs.go_main_package }}
-          BREW_TAP: ${{ needs.determine-workflows-ref.outputs.brew_tap }}
           GITHUB_RELEASE_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease == 'true' && 'true' || 'false' }}
           MACOS_ENABLED: ${{ inputs.macos }}
         run: |
@@ -597,14 +575,12 @@ jobs:
         env:
           REPO_NAME: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ inputs.tag }}
-          BREW_ENABLED: ${{ inputs.brew }}
           MACOS_ENABLED: ${{ inputs.macos }}
         run: |
           set -euo pipefail
           # Keep this array nonempty: macOS Bash 3.2 treats an empty array as
           # unset under nounset, including a quoted ${options[@]} expansion.
           options=(--producer binaries --repo "$REPO_NAME" --tag "$RELEASE_TAG" --source _caller/dist --target _handoff)
-          if [ "$BREW_ENABLED" = true ]; then options+=(--brew); fi
           if [ "$MACOS_ENABLED" = false ]; then options+=(--no-macos); fi
           # GoReleaser's notes are data; they are not placed in an environment file.
           python3 _workflows/scripts/release-handoff.py create "${options[@]}" >> "$GITHUB_OUTPUT"
@@ -945,7 +921,6 @@ jobs:
       MACOS_ENABLED: ${{ inputs.macos }}
       PUBLIC_IMAGE: ${{ inputs.docker }}
       LAMBDA_IMAGE: ${{ inputs.lambda }}
-      BREW_ENABLED: ${{ inputs.brew }}
       VERIFIED_ROOT: ${{ github.workspace }}/_verified
     steps:
       - name: Checkout connector workflows
@@ -1100,7 +1075,7 @@ jobs:
 
       - name: Publication started
         run: |
-          echo 'Publication started. On failure inspect Lambda ECR, Public ECR, S3, GitHub and Homebrew before recovery; never re-sign published bytes.'
+          echo 'Publication started. On failure inspect Lambda ECR, Public ECR, S3 and GitHub before recovery; never re-sign published bytes.'
 
       - name: Configure Lambda ECR AWS credentials via OIDC
         if: inputs.lambda == true
@@ -1159,18 +1134,6 @@ jobs:
           VERIFIED_BINARIES: ${{ github.workspace }}/_verified/binaries
           GITHUB_RELEASE_PRERELEASE: ${{ needs.determine-workflows-ref.outputs.github_prerelease }}
         run: python3 ./scripts/publish-github-release.py
-
-      # Owner-approved temporary token exception; always the last publishing step.
-      - name: Publish Homebrew formula
-        if: inputs.brew == true
-        working-directory: _workflows
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
-          HOMEBREW_TAP_REPO: conductorone/${{ needs.determine-workflows-ref.outputs.brew_tap }}
-          FORMULA_FILE: ${{ github.workspace }}/_verified/binaries/${{ github.event.repository.name }}.rb
-          FORMULA_PATH: Formula/${{ github.event.repository.name }}.rb
-          COMMIT_MESSAGE: Brew formula update for ${{ github.event.repository.name }} version ${{ inputs.tag }}
-        run: bash ./scripts/publish-homebrew-formula.sh
 
   # ================================================================
   # Registry API: record release after release manifest publication.

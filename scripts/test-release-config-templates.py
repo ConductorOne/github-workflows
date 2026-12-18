@@ -42,12 +42,11 @@ def assert_main(rendered: str, package: str, count: int, label: str) -> None:
         raise AssertionError(f"{label} has {actual} {needle!r} entries, want {count}")
 
 
-def verify_case(go_main_package: str, brew_tap: str) -> None:
+def verify_case(go_main_package: str) -> None:
     values = {
         "REPO_NAME": "bridge-client",
         "GO_MAIN_PACKAGE": go_main_package,
         "WXS_PATH": "app.wxs",
-        "BREW_TAP": brew_tap,
         "DIST_DIR": "dist/test",
         "DOCKERFILE_PATH": "Dockerfile",
         "DOCKERFILE_LAMBDA_PATH": "Dockerfile.lambda",
@@ -66,17 +65,17 @@ def verify_case(go_main_package: str, brew_tap: str) -> None:
     assert_main(rendered["windows"], go_main_package, 1, "windows template")
     assert_main(rendered["oci"], go_main_package, 1, "OCI template")
     assert_main(rendered["lambda"], go_main_package, 1, "Lambda template")
-    assert_contains(rendered["binaries"], f'name: "{brew_tap}"', "binaries template")
-    # The workflow writes the formula itself; GoReleaser only renders it.
-    assert_contains(rendered["binaries"], 'skip_upload: "true"', "binaries template")
+    for name in ("binaries", "linux"):
+        if "brews:" in rendered[name]:
+            raise AssertionError(f"{name} template still renders Homebrew formulas")
     assert_contains(rendered["binaries"], "prerelease: true", "binaries template")
     values["GITHUB_RELEASE_PRERELEASE"] = "false"
     assert_contains(render(TEMPLATES["binaries"], values), "prerelease: false", "binaries template")
 
 
 def main() -> int:
-    verify_case("./cmd/bridge-client", "homebrew-baton")
-    verify_case("./", "homebrew-cone")
+    verify_case("./cmd/bridge-client")
+    verify_case("./")
 
     for path in TEMPLATES.values():
         if "./cmd/${REPO_NAME}" in path.read_text():

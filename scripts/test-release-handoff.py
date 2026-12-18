@@ -27,11 +27,11 @@ class HandoffTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def fixture(self, producer='binaries', **options):
-        args = argparse.Namespace(producer=producer, repo='example', tag='v1.2.3', brew=False,
+        args = argparse.Namespace(producer=producer, repo='example', tag='v1.2.3',
                                   docker=False, lambda_=False, macos=True)
         for key, value in options.items():
             setattr(args, key, value)
-        names = inventory(producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
+        names = inventory(producer, args.repo, args.tag, args.docker, args.lambda_, args.macos)
         payload = {name: b'fixture' for name in names}
         for name in names:
             if name.endswith('.sbom.json'):
@@ -54,8 +54,7 @@ class HandoffTests(unittest.TestCase):
         return Path(args.target)
 
     def test_enabled_file_sets(self):
-        for producer, options in [('binaries', {}), ('binaries', {'brew': True}),
-                                  ('binaries', {'macos': False}), ('binaries', {'macos': False, 'brew': True}), ('windows', {})]:
+        for producer, options in [('binaries', {}), ('binaries', {'macos': False}), ('windows', {})]:
             with self.subTest(producer=producer, options=options), tempfile.TemporaryDirectory() as temporary:
                 self.root = Path(temporary)
                 args, files, listing = self.fixture(producer, **options)
@@ -140,7 +139,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_disabled_and_mismatched_producers(self):
         args, files, listing = self.fixture()
-        args.brew = True
+        args.macos = False
         with self.assertRaises(ValueError):
             self.invoke(args, files, listing)
         with tempfile.TemporaryDirectory() as temporary:
@@ -314,18 +313,18 @@ class HandoffTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(raw))
         return path, 'sha256:' + hashlib.sha256(config).hexdigest()
 
-    def all_fixture(self, brew=False, msi=False, docker=False, lambda_=False, macos=True):
+    def all_fixture(self, msi=False, docker=False, lambda_=False, macos=True):
         raw_root = self.root / '_raw'
         raw_root.mkdir()
         env = {**os.environ, 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
                'VERIFIED_ROOT': str(self.root / 'verified'),
                **{key: str(value).lower() for key, value in (
-                   ('BREW_ENABLED', brew), ('MSI_ENABLED', msi), ('PUBLIC_IMAGE', docker), ('LAMBDA_IMAGE', lambda_),
+                   ('MSI_ENABLED', msi), ('PUBLIC_IMAGE', docker), ('LAMBDA_IMAGE', lambda_),
                    ('MACOS_ENABLED', macos))}}
         descriptors = {}
         producers = ['binaries'] + (['windows'] if msi else []) + (['docker'] if docker or lambda_ else [])
         for producer in producers:
-            args, files, _ = self.fixture(producer, brew=brew, docker=docker, lambda_=lambda_, macos=macos)
+            args, files, _ = self.fixture(producer, docker=docker, lambda_=lambda_, macos=macos)
             for name, enabled, fixture in (('public.oci.tar', docker, self.public_image_fixture),
                                             ('lambda.docker.tar', lambda_, self.lambda_image_fixture)):
                 if producer == 'docker' and enabled:
@@ -348,7 +347,7 @@ class HandoffTests(unittest.TestCase):
                               cwd=self.root, env=env, capture_output=True, text=True)
 
     def test_verify_all_enabled_inventory_and_trusted_descriptors(self):
-        for options in itertools.product((False, True), repeat=5):
+        for options in itertools.product((False, True), repeat=4):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary:
                 self.root = Path(temporary)
                 env, descriptors = self.all_fixture(*options)
@@ -356,11 +355,11 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 target = Path(env['VERIFIED_ROOT'])
                 self.assertEqual(json.loads((target / 'image-descriptors.json').read_text()), descriptors)
-                expected = {'binaries', 'image-descriptors.json'} | ({'windows'} if options[1] else set()) | (
-                    {'docker'} if options[2] or options[3] else set())
+                expected = {'binaries', 'image-descriptors.json'} | ({'windows'} if options[0] else set()) | (
+                    {'docker'} if options[1] or options[2] else set())
                 self.assertEqual({p.name for p in target.iterdir()}, expected)
                 for producer in expected - {'image-descriptors.json'}:
-                    names = inventory(producer, 'example', 'v1.2.3', options[0], options[2], options[3], options[4])
+                    names = inventory(producer, 'example', 'v1.2.3', options[1], options[2], options[3])
                     self.assertEqual({p.name for p in (target / producer).iterdir()}, names)
 
     def test_verify_all_never_emits_trusted_result_on_partial_or_invalid_handoffs(self):
@@ -380,13 +379,26 @@ class HandoffTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((Path(env['VERIFIED_ROOT']) / 'image-descriptors.json').exists())
 
+    def test_formula_is_rejected_even_with_matching_claim(self):
+        for macos in (False, True):
+            with self.subTest(macos=macos), tempfile.TemporaryDirectory() as temporary:
+                self.root = Path(temporary)
+                args, files, listing = self.fixture(macos=macos)
+                formula = b'untrusted Ruby'
+                files['example.rb'] = formula
+                listing.append({'name': 'example.rb', 'sha256': hashlib.sha256(formula).hexdigest(),
+                                'size': len(formula)})
+                with self.assertRaisesRegex(ValueError, 'artifact files differ from trusted expected set'):
+                    self.invoke(args, files, listing)
+                self.assertFalse(Path(args.target).exists())
+
     def test_real_create_then_raw_download(self):
-        args, files, listing = self.fixture(brew=True)
+        args, files, listing = self.fixture()
         source = self.root / 'dist'
         source.mkdir()
         for name, data in files.items():
             source_name = 'CHANGELOG.md' if name == 'release-notes.md' else name
-            path = source / ('homebrew/Formula/' + name if name.endswith('.rb') else source_name)
+            path = source / source_name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         args.source, args.target = str(source), str(self.root / 'handoff')
