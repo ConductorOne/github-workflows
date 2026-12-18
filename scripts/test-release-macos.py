@@ -22,8 +22,9 @@ class MacosTests(unittest.TestCase):
         call = workflow['on']['workflow_call']
         self.assertEqual(call['inputs']['macos']['type'], 'boolean')
         self.assertIs(call['inputs']['macos']['default'], True)
-        for secret in APPLE | {'RELENG_GITHUB_TOKEN'}:
+        for secret in APPLE:
             self.assertIs(call['secrets'][secret]['required'], False)
+        self.assertNotIn('RELENG_GITHUB_TOKEN', call['secrets'])
         self.assertIs(call['secrets']['DATADOG_API_KEY']['required'], True)
         steps = workflow['jobs']['validate-inputs']['steps']
         for name, condition in [('Validate Apple secrets when macos enabled', 'inputs.macos == true')]:

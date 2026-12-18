@@ -93,9 +93,6 @@ on:
         default: true
         description: "Deprecated compatibility input; accepted but unused."
     secrets:
-      RELENG_GITHUB_TOKEN:
-        required: false
-        description: "Deprecated compatibility secret; accepted but unused."
       APPLE_SIGNING_KEY_P12:
         required: false
       APPLE_SIGNING_KEY_P12_PASSWORD:

@@ -340,7 +340,7 @@ if bundle["digest"] != hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdi
         self.assertEqual(self.workflow["on"]["workflow_call"]["outputs"]["verifier-version"]["value"],
                          "${{ jobs.verify.outputs.verifier-version }}")
         verify = load_workflow("verify.yaml")
-        self.assertEqual(verify["on"]["workflow_call"]["secrets"], {"RELENG_GITHUB_TOKEN": {"required": False}})
+        self.assertEqual(verify["on"]["workflow_call"].get("secrets", {}), {})
         self.assertNotIn("secrets", verify["jobs"]["regression"])
         self.assertNotIn("secrets.", json.dumps(verify["jobs"]))
         for name in ("lint", "test"):
