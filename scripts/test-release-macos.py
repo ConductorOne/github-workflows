@@ -26,8 +26,7 @@ class MacosTests(unittest.TestCase):
             self.assertIs(call['secrets'][secret]['required'], False)
         self.assertIs(call['secrets']['DATADOG_API_KEY']['required'], True)
         steps = workflow['jobs']['validate-inputs']['steps']
-        for name, condition in [('Validate Apple secrets when macos enabled', 'inputs.macos == true'),
-                                ('Validate Homebrew token when brew enabled', 'inputs.brew == true')]:
+        for name, condition in [('Validate Apple secrets when macos enabled', 'inputs.macos == true')]:
             step = next(s for s in steps if s['name'] == name)
             self.assertEqual(step['if'], condition)
             env = {key: 'true' for key in step['env']}
@@ -36,19 +35,11 @@ class MacosTests(unittest.TestCase):
                 missing = {**env, key: 'false'}
                 self.assertNotEqual(subprocess.run(['bash', '-c', step['run']], env=missing, capture_output=True).returncode, 0)
 
-    def test_linux_only_refuses_homebrew_even_with_token(self):
+    def test_linux_only_has_no_homebrew_validation(self):
         steps = load()['jobs']['validate-inputs']['steps']
-        token = next(s for s in steps if s['name'] == 'Validate Homebrew token when brew enabled')
-        guard = next(s for s in steps if s['name'] == 'Validate Homebrew requires macos')
-        self.assertLess(steps.index(token), steps.index(guard))
-        self.assertEqual(guard['if'], 'inputs.macos == false && inputs.brew == true')
-        # Supply the presence boolean, not a token. A valid token must not
-        # allow a Linux-only formula to replace the macOS formula.
-        result = subprocess.run(['bash', '-c', token['run']], env={'HAS_TOKEN': 'true'}, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        result = subprocess.run(['bash', '-c', guard['run']], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('macos=false requires brew=false', result.stdout)
+        for step in steps:
+            self.assertNotIn('inputs.brew', json.dumps(step))
+            self.assertNotIn('secrets.RELENG_GITHUB_TOKEN', json.dumps(step))
 
     def test_both_layouts_have_exact_authority_and_no_linux_apple_references(self):
         workflow = load()
@@ -78,7 +69,7 @@ class MacosTests(unittest.TestCase):
         for macos in (False, True):
             with self.subTest(macos=macos), tempfile.TemporaryDirectory() as directory:
                 env = {**os.environ, 'GENERATED_DIR': directory, 'REPO_NAME': 'example', 'GO_MAIN_PACKAGE': './',
-                       'BREW_TAP': 'homebrew-baton', 'GITHUB_RELEASE_PRERELEASE': 'false',
+                       'GITHUB_RELEASE_PRERELEASE': 'false',
                        'MACOS_ENABLED': str(macos).lower()}
                 result = subprocess.run(['bash', '-c', step['run']], cwd=ROOT, env=env, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -90,6 +81,7 @@ class MacosTests(unittest.TestCase):
                 self.assertEqual((Path(directory) / '.gon-arm64.json').exists(), macos)
                 if not macos:
                     self.assertNotIn('gon', json.dumps(config))
+                self.assertNotIn('brews', config)
                 self.assertTrue(config['checksum']['disable'])
                 self.assertEqual(config['sboms'], [{'artifacts': 'archive'}])
 

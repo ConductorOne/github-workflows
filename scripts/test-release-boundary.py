@@ -71,10 +71,10 @@ def invoke(script, **values):
 
 
 class BoundaryTests(unittest.TestCase):
-    def test_binary_handoff_optional_formula_argument_path(self):
+    def test_binary_handoff_excludes_formula_in_both_layouts(self):
         script = step('goreleaser-binaries', 'Prepare binary handoff')['run']
-        for brew, macos in ((False, False), (False, True), (True, False), (True, True)):
-            with self.subTest(brew=brew, macos=macos), tempfile.TemporaryDirectory() as temporary:
+        for formula_present, macos in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(formula_present=formula_present, macos=macos), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / '_workflows').symlink_to(ROOT, target_is_directory=True)
                 dist = root / '_caller/dist'
@@ -87,16 +87,16 @@ class BoundaryTests(unittest.TestCase):
                     (dist / name).write_text('archive')
                     (dist / (name + '.sbom.json')).write_text(json.dumps({'spdxVersion': 'SPDX-2.3', 'name': name}))
                 (dist / 'CHANGELOG.md').write_text('notes')
-                if brew:
+                if formula_present:
                     formula = dist / 'homebrew/Formula/example.rb'
                     formula.parent.mkdir(parents=True)
                     formula.write_text('formula')
                 env = {**os.environ, 'REPO_NAME': 'example', 'RELEASE_TAG': 'v1.2.3',
-                       'BREW_ENABLED': str(brew).lower(), 'MACOS_ENABLED': str(macos).lower(),
+                       'MACOS_ENABLED': str(macos).lower(),
                        'GITHUB_OUTPUT': str(root / 'outputs')}
                 result = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((root / '_handoff/example.rb').exists(), brew)
+                self.assertFalse((root / '_handoff/example.rb').exists())
                 self.assertRegex((root / 'outputs').read_text(), r'^handoff_sha256=[0-9a-f]{64}\n$')
 
     def test_negative_and_positive_oidc_controls(self):
@@ -160,7 +160,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(result['error'], 'HTTP 503')
         self.assertEqual(result['calls'], [['attempt', 1]])
 
-    def test_sanitized_real_failed_attempt_history(self):
+    def test_historical_inventory_refused_and_current_projection_recovers(self):
         fixture = json.loads((ROOT / 'scripts/testdata/recovery-prepublication-jobs.json').read_text())
         history = fixture['response']
         script = step('publish-release-manifest', 'Validate artifact identities and recovery boundary')['with']['script']
@@ -168,9 +168,16 @@ class BoundaryTests(unittest.TestCase):
                     'workflow_run': {'id': 123, 'head_sha': 'verified-source'}}
         env = {'GITHUB_RUN_ATTEMPT': '2', 'BINARIES_ID': '10'}
         result = invoke(script, env=env, artifacts={'10': artifact}, history=history)
+        self.assertIn('incomplete signer workflow step inventory', result['error'])
+        self.assertEqual(result['calls'], [['attempt', 1]])
+        # Keep the recorded response intact. This projection models the new
+        # inventory; it is fixture proof, not a live attempt on this workflow.
+        history = copy.deepcopy(history)
+        signer = next(job for job in history['jobs'] if job['name'] == 'release / publish-release-manifest')
+        signer['steps'] = [item for item in signer['steps'] if item['name'] != 'Publish Homebrew formula']
+        result = invoke(script, env=env, artifacts={'10': artifact}, history=history)
         self.assertIsNone(result['error'], result)
         self.assertEqual(result['calls'], [['attempt', 1], ['artifact', 10]])
-        signer = next(job for job in history['jobs'] if job['name'] == 'release / publish-release-manifest')
         self.assertEqual([step['number'] for step in signer['steps'][-4:]], [54, 55, 56, 57])
         marker = next(step for step in signer['steps'] if step['name'] == 'Publication started')
         for conclusion in ('success', 'cancelled', None):

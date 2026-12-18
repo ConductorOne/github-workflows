@@ -21,11 +21,10 @@ PERMISSIONS = {
 SECRETS = {name: set() for name in PERMISSIONS}
 SECRETS.update({
     # Existence only. Credential values never enter validation.
-    'validate-inputs': {'GORELEASER_PRO_KEY', 'RELENG_GITHUB_TOKEN',
+    'validate-inputs': {'GORELEASER_PRO_KEY',
                         'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'},
     'goreleaser-binaries': {'APPLE_SIGNING_KEY_P12', 'APPLE_SIGNING_KEY_P12_PASSWORD', 'AC_PASSWORD', 'AC_PROVIDER'},
     'goreleaser-windows': {'GORELEASER_PRO_KEY'},
-    'publish-release-manifest': {'RELENG_GITHUB_TOKEN'},
     'notify-release-failure': {'DATADOG_API_KEY'},
 })
 DENIAL_PROBE = "Unable to get ACTIONS_ID_TOKEN_REQUEST_URL env variable"
@@ -121,9 +120,8 @@ def errors(workflow):
                     presence = "${{ secrets." + secret + " != '' }}"
                     if presence not in step.get('env', {}).values() or len(re.findall(r'secrets\.' + secret + r'\b', json.dumps(step))) != 1:
                         result.add('secret existence only')
-    signer = jobs.get('publish-release-manifest', {}).get('steps', [])
-    if not signer or signer[-1].get('name') != 'Publish Homebrew formula' or signer[-1].get('env', {}).get('FORMULA_FILE') != '${{ github.workspace }}/_verified/binaries/${{ github.event.repository.name }}.rb':
-        result.add('homebrew boundary')
+    if 'publish-homebrew-formula.sh' in json.dumps(jobs):
+        result.add('homebrew publication')
     lookup = [name for name, job in jobs.items() if any(step.get('id') == 'github-release' for step in job.get('steps', []))]
     if lookup != ['determine-workflows-ref']:
         result.add('trusted release lookup')
@@ -178,7 +176,7 @@ class IsolationTests(unittest.TestCase):
             'privileged execution': lambda w: w['jobs']['publish-release-manifest']['steps'].append({'run': 'go generate ./...'}),
             'privileged interpolation': lambda w: w['jobs']['record-registry-api']['steps'].append({'run': 'echo "${{ inputs.tag }}"'}),
             'secret existence only': lambda w: next(step for step in w['jobs']['validate-inputs']['steps'] if step.get('name') == 'Validate GORELEASER_PRO_KEY when msi enabled')['env'].update(HAS_KEY='${{ secrets.GORELEASER_PRO_KEY }}'),
-            'homebrew boundary': lambda w: w['jobs']['publish-release-manifest']['steps'][-1]['env'].update(FORMULA_FILE='_caller/dist/formula.rb'),
+            'homebrew publication': lambda w: w['jobs']['publish-release-manifest']['steps'].append({'run': 'bash ./scripts/publish-homebrew-formula.sh'}),
             'trusted release lookup': lambda w: w['jobs']['release-preflight']['steps'].append({'id': 'github-release'}),
         }
         for rule, mutate in mutations.items():
@@ -212,7 +210,7 @@ class IsolationTests(unittest.TestCase):
         self.assertLess(names.index('Verify complete handoffs before use'), names.index('Checkout caller repo as data'))
         self.assertLess(names.index('Generate predicates and sign verified archives'), names.index('Publication started'))
         self.assertLess(names.index('Publication started'), names.index('Configure Lambda ECR AWS credentials via OIDC'))
-        self.assertEqual(names[-1], 'Publish Homebrew formula')
+        self.assertEqual(names[-1], 'Publish GitHub release')
 
 
 if __name__ == '__main__':

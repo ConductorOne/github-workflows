@@ -24,7 +24,7 @@ def digest(stream):
     return result.hexdigest()
 
 
-def inventory(producer, repo, tag, brew=False, docker=False, lambda_=False, macos=True):
+def inventory(producer, repo, tag, docker=False, lambda_=False, macos=True):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"v[0-9][A-Za-z0-9.+-]*", tag):
         raise ValueError("unsafe release identity")
     prefix = f"{repo}-{tag}"
@@ -34,7 +34,7 @@ def inventory(producer, repo, tag, brew=False, docker=False, lambda_=False, maco
             platforms += [("darwin-amd64", "zip"), ("darwin-arm64", "zip")]
         archives = [f"{prefix}-{platform}.{extension}" for platform, extension in platforms]
         return set(archives + [name + ".sbom.json" for name in archives] +
-                   ["release-notes.md"] + ([repo + ".rb"] if brew else []))
+                   ["release-notes.md"])
     if producer == "windows":
         archives = [f"{prefix}-windows-amd64.zip", f"{repo}_{tag}_windows_amd64.msi"]
         return set(archives + [name + ".sbom.json" for name in archives])
@@ -212,7 +212,7 @@ def image_descriptor(path, public):
 
 
 def create(args):
-    expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
+    expected = inventory(args.producer, args.repo, args.tag, args.docker, args.lambda_, args.macos)
     source, target = Path(args.source), Path(args.target)
     target.mkdir(exist_ok=False)
     for name in sorted(expected):
@@ -221,8 +221,6 @@ def create(args):
             # GoReleaser v2.13.3's changelog pipe writes CHANGELOG.md even when
             # publication is skipped. The handoff uses one platform-neutral name.
             origin = source / "CHANGELOG.md"
-        elif name == args.repo + ".rb":
-            origin = source / "homebrew" / "Formula" / name
         if not origin.is_file() or origin.is_symlink():
             raise ValueError("missing regular build output: " + name)
         shutil.copyfile(origin, target / name)
@@ -238,7 +236,7 @@ def create(args):
 
 def verify(args, expected=None):
     if expected is None:
-        expected = inventory(args.producer, args.repo, args.tag, args.brew, args.docker, args.lambda_, args.macos)
+        expected = inventory(args.producer, args.repo, args.tag, args.docker, args.lambda_, args.macos)
     raw_dir, target = Path(args.source), Path(args.target)
     files = list(raw_dir.iterdir())
     if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
@@ -294,7 +292,7 @@ def verify(args, expected=None):
 def verify_all(args):
     # Options and digests come from trusted workflow inputs/needs, not build data.
     options = {}
-    for name, variable in (("macos", "MACOS_ENABLED"), ("brew", "BREW_ENABLED"), ("msi", "MSI_ENABLED"),
+    for name, variable in (("macos", "MACOS_ENABLED"), ("msi", "MSI_ENABLED"),
                            ("docker", "PUBLIC_IMAGE"), ("lambda_", "LAMBDA_IMAGE")):
         value = os.environ[variable]
         if value not in ("true", "false"):
@@ -302,7 +300,7 @@ def verify_all(args):
         options[name] = value == "true"
     producers = ["binaries"] + (["windows"] if options["msi"] else []) + (
         ["docker"] if options["docker"] or options["lambda_"] else [])
-    expected = {producer: inventory(producer, args.repo, args.tag, options["brew"],
+    expected = {producer: inventory(producer, args.repo, args.tag,
                                     options["docker"], options["lambda_"], options["macos"]) for producer in producers}
     source, target = Path(args.source), Path(args.target)
     if {path.name for path in source.iterdir()} != set(expected):
@@ -328,7 +326,7 @@ def main():
     parser.add_argument("--target", required=True)
     parser.add_argument("--sha256")
     parser.add_argument("--no-macos", dest="macos", action="store_false")
-    for option in ("brew", "docker", "lambda"):
+    for option in ("docker", "lambda"):
         parser.add_argument("--" + option, dest=option + ("_" if option == "lambda" else ""), action="store_true")
     args = parser.parse_args()
     try:

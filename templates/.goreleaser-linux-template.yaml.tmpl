@@ -30,17 +30,6 @@ checksum:
   disable: true
 sboms:
   - artifacts: archive
-brews:
-  - repository:
-      owner: conductorone
-      name: "${BREW_TAP}"
-    directory: Formula
-    skip_upload: "true"
-    homepage: https://conductorone.com
-    test: |
-      system "#{bin}/${REPO_NAME} -v"
-    install: |-
-      bin.install "${REPO_NAME}"
 changelog:
   filters:
     exclude:

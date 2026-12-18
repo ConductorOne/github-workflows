@@ -66,7 +66,6 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
     secrets:
-      RELENG_GITHUB_TOKEN: ${{ secrets.RELENG_GITHUB_TOKEN }}
       APPLE_SIGNING_KEY_P12: ${{ secrets.APPLE_SIGNING_KEY_P12 }}
       APPLE_SIGNING_KEY_P12_PASSWORD: ${{ secrets.APPLE_SIGNING_KEY_P12_PASSWORD }}
       AC_PASSWORD: ${{ secrets.AC_PASSWORD }}
@@ -82,7 +81,7 @@ The release workflow accepts the following input parameters:
 | `tag` | Yes | - | The release tag (must be valid semver with `v` prefix, e.g., `v1.0.0`) |
 | `release_storage_name` | No | `""` | Optional S3 release path segment matching `^[a-z][a-z0-9-]{0,99}$`; defaults to the repository name |
 | `go_main_package` | No | `""` | Relative Go main package. Defaults to `./cmd/<repository-name>`; use `./` for a root command package. |
-| `brew_tap` | No | `homebrew-baton` | ConductorOne Homebrew tap repository name. Must not contain a path separator. |
+| `brew_tap` | No | `homebrew-baton` | Deprecated compatibility input; accepted but unused. |
 | `go_source_hygiene` | No | `false` | Run `go generate ./...` and `go mod tidy`; fail if either changes the tagged source tree. |
 | `go_vulnerability_scan` | No | `false` | Run `govulncheck` for Linux, macOS, and Windows before release. |
 | `verify_module_version` | No | `false` | Require a generated binary to embed the release tag as its Go module version. |
@@ -90,15 +89,15 @@ The release workflow accepts the following input parameters:
 | `docker` | No | `true` | Whether to release with Docker image support |
 | `dockerfile_template` | No | `""` | Path to a custom Dockerfile in your repo (only valid when `lambda: false`) |
 | `docker_extra_files` | No | `""` | Comma-separated list of extra files/dirs to include in Docker build context |
-| `macos` | No | `true` | Build and Apple-sign macOS archives alongside Linux. Set `false` for two Linux archives on a read-only Linux runner without Apple tools or secrets; also explicitly set `brew: false`. |
+| `macos` | No | `true` | Build and Apple-sign macOS archives alongside Linux. Set `false` for two Linux archives on a read-only Linux runner without Apple tools or secrets. |
 | `msi` | No | `true` | Whether to build MSI Windows installers |
 | `msi_wxs_path` | No | `""` | Path to custom WXS template for MSI installer (uses default if not set) |
 | `windows_pre_build_script` | No | `""` | Optional safe repo-relative Bash script, run in the caller checkout by GoReleaser before Windows compilation with `RELEASE_TAG` set to the requested tag. |
-| `brew` | No | `true` | Whether to publish a Homebrew formula to the selected public `conductorone` tap |
+| `brew` | No | `true` | Deprecated compatibility input; accepted but unused. |
 
 2. Ensure your repository has the following secrets configured:
 
-   - `RELENG_GITHUB_TOKEN`: Required only when `brew: true`. A GitHub token for cross-repository Homebrew tap writes, not release creation; releases use the caller's `GITHUB_TOKEN` with `contents: write`.
+   - `RELENG_GITHUB_TOKEN`: Optional compatibility declaration; not consumed or forwarded. Releases use the caller's `GITHUB_TOKEN` with `contents: write`.
    - `APPLE_SIGNING_KEY_P12`: Base64-encoded Apple signing key (required when `macos: true`)
    - `APPLE_SIGNING_KEY_P12_PASSWORD`: Password for the Apple signing key (required when `macos: true`)
    - `AC_PASSWORD`: Apple Connect password (required when `macos: true`)
@@ -106,15 +105,15 @@ The release workflow accepts the following input parameters:
    - `DATADOG_API_KEY`: Datadog API key for monitoring releases
    - `GORELEASER_PRO_KEY`: GoReleaser Pro license key (required when `msi: true`, the default)
 
-   The Apple secrets and tap token are optional workflow-call declarations so
-   callers can omit them when their features are disabled. Validation fails
-   before builds if an enabled feature's credentials are missing; macOS
-   archives are never silently published without Apple signing.
+   The Apple secrets are optional workflow-call declarations so callers can
+   omit them when macOS is disabled. Validation fails before builds if enabled
+   Apple credentials are missing; macOS archives are never silently published
+   without Apple signing.
 
-   Linux-only callers (`macos: false`) must explicitly set `brew: false`,
-   because Homebrew defaults to enabled. Validation rejects `macos: false`
-   with `brew: true` even when the tap token is present, preventing a Linux-only
-   formula from replacing an existing formula's macOS support.
+   The fleet release workflow no longer renders, hands off, or publishes
+   Homebrew formulas. `brew`, `brew_tap`, and `RELENG_GITHUB_TOKEN` remain
+   accepted, optional and unused for existing callers. Linux-only callers
+   need not set `brew: false`.
 
 3. Remove all GoReleaser, gon files, Dockerfile, and Dockerfile.lambda files from your connector repository, if they were previously created there.
 

@@ -24,7 +24,7 @@ digraph ReleaseWorkflow {
 
     docker [label="goreleaser-docker\n• public OCI + Lambda Docker files\n• no push or signing\n• file-only handoff, no OIDC", fillcolor="#ecfeff"];
 
-    record [label="publish-release-manifest\n• verify handoffs / trusted predicates\n• sign once, mark publication\n• ECR + S3 + GitHub + Homebrew", fillcolor="#ecfeff"];
+    record [label="publish-release-manifest\n• verify handoffs / trusted predicates\n• sign once, mark publication\n• ECR + S3 + GitHub", fillcolor="#ecfeff"];
 
     registry_api [label="record-registry-api\n• attach docs + metadata\n• record release via API", fillcolor="#ecfeff"];
 
