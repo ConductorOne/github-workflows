@@ -30,6 +30,13 @@ checksum:
   disable: true
 sboms:
   - artifacts: archive
+    cmd: bash
+    args:
+      - "../../_workflows/scripts/catalog-release-archive.sh"
+      - "{{ .Env.artifact }}"
+      - "{{ .Env.document }}"
+    env:
+      - SYFT_FILE_METADATA_CATALOGER_ENABLED=true
 changelog:
   filters:
     exclude:

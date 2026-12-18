@@ -113,6 +113,9 @@ exit "$STATUS"
             rendered = module["render"](path, values)
             for key, value in {"artifact": "artifact with spaces", "signature": "artifact with spaces.sigstore.json", "digest": "sha256:abc"}.items():
                 rendered = rendered.replace("{{ .Env." + key + " }}", value)
+            # Archive SBOM commands have their own dist-cwd execution tests.
+            # This contract covers the signing hooks, not every custom command.
+            rendered = rendered.split("\nsboms:\n", 1)[0]
             hooks = []
             for match in re.finditer(r"^    cmd: ([^\n]+)\n(?:(?!^    cmd:|^  - id:).)*?^    args:\n((?:      - [^\n]+\n)+)", rendered, re.M | re.S):
                 hooks.append([match[1], *[json.loads(line[8:]) for line in match[2].splitlines()]])

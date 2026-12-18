@@ -83,7 +83,12 @@ class MacosTests(unittest.TestCase):
                     self.assertNotIn('gon', json.dumps(config))
                 self.assertNotIn('brews', config)
                 self.assertTrue(config['checksum']['disable'])
-                self.assertEqual(config['sboms'], [{'artifacts': 'archive'}])
+                self.assertEqual(config['sboms'], [{
+                    'artifacts': 'archive', 'cmd': 'bash',
+                    'args': ['../../_workflows/scripts/catalog-release-archive.sh',
+                             '{{ .Env.artifact }}', '{{ .Env.document }}'],
+                    'env': ['SYFT_FILE_METADATA_CATALOGER_ENABLED=true'],
+                }])
 
 
 if __name__ == '__main__':
