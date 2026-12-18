@@ -61,17 +61,18 @@ Record these outcomes separately:
 Use fresh `v0.0.1-test.g1.N` tags on the throwaway caller branch.
 
 - Set `lambda`, `docker`, `msi`, and `macos` false and omit all four
-  Apple secrets and `RELENG_GITHUB_TOKEN`. Confirm the binaries job runs on
-  Linux with no gon or Apple steps; exactly two Linux archives reach GitHub
-  and dist with checksums/evidence, and the registry records the release.
+  Apple secrets and the retired `RELENG_GITHUB_TOKEN`. Confirm the binaries job
+  runs on Linux with no gon or Apple steps; exactly two Linux archives reach
+  GitHub and dist with checksums/evidence, and the registry records the release.
 - Leave `macos` at its default true and retain the Apple secrets. Confirm the
   existing four-archive layout and Apple signing.
 - With `macos: true`, omit Apple secrets: validation must fail before builds
   or publication.
-- Leave `brew` at its compatibility default true and omit its token in both
-  layouts. Neither Homebrew input nor the token may affect the release.
-  No formula is rendered or handed off, and an injected formula is rejected
-  during verification.
+- Leave `brew` at its compatibility default true and omit the retired token in
+  both layouts. Neither Homebrew input nor the token may affect the release.
+  GitHub releases use the publishing job's own `GITHUB_TOKEN`; Homebrew formulas
+  are generated separately by `baton-admin`. No formula is rendered or handed
+  off by this workflow, and an injected formula is rejected during verification.
 - Decode binaries and checksums provenance in both successful layouts:
   all sixteen inputs and the actual binary runner must match the invocation.
 - Offline `test-release-macos.py`, handoff, publication, provenance, isolation

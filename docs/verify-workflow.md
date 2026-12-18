@@ -84,11 +84,12 @@ require equivalent static coverage, and retain both regression reports.
 
 | Secret | Required | Description |
 |-|-|-|
-| `RELENG_GITHUB_TOKEN` | No | Compatibility declaration for existing callers; not consumed or forwarded |
+| `RELENG_GITHUB_TOKEN` | No | Retired token; optional compatibility declaration for existing callers, not consumed or forwarded |
 
-Lint and test use the repository's normal dependency resolution without configuring
-private-module credentials. Once all generated callers have rolled out without
-the secret, its optional declaration can be removed.
+Do not create or pass `RELENG_GITHUB_TOKEN`; the organization secret was deleted
+on 2026-12-18. Lint and test use the repository's normal dependency resolution
+without configuring private-module credentials. Once all generated callers
+have rolled out without the secret, its optional declaration can be removed.
 
 ## Usage
 
