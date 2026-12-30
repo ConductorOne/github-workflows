@@ -495,6 +495,31 @@ explicitly asks for those checks.
 - Insecure deserialization of untrusted data
 - Resource exhaustion: unbounded allocations, missing timeouts, missing size limits
 
+### Public Repository Disclosure (suggestion)
+Applies when `gh api repos/<repository> --jq .visibility` prints `public`, or when that lookup fails.
+In BOTH modes check the PR title and body, the branch name and commit messages
+(`gh pr view <pr_number> --repo <repository> --json headRefName,commits`), and every added line,
+fixtures and docs included, for:
+- A customer or prospect: a name, initials, domain or tenant host tied to their use of the product
+  ("<company>'s sync fails", "requested by <company>")
+- A person's name together with the customer they work for, or a personal email address
+- Exact counts, resource names or IDs taken from a customer's account
+- Production tenant, connector or app IDs
+- Links to internal support, chat, docs or monitoring tools, and internal hostnames
+
+Not a finding: the vendor the connector integrates with, a library or its import path, the PR author
+and commit trailers, a ticket ID on its own, reserved example domains, and invented fixture data. You
+have no customer list, so judge from the sentence. If it is unclear whether a company is a customer or
+a vendor, report it as a low-confidence suggestion.
+
+Report one `suggestion` per location. A hardcoded credential stays a Security finding, as above.
+**Your report is public too: never repeat the value.** Say where it is and what kind of data it is
+("the PR description names a customer"), in the summary, the inline comment and the AI-agent prompt.
+If the PR title contains it, write `[redacted]` in its place in the summary heading.
+For a description or comment, the fix is to edit it and then delete the old revision from its edit
+history. A renamed title stays visible in the PR timeline, and a later commit does not remove data
+from git history: say so when it applies.
+
 ### Correctness (blocking when confident, suggestion when uncertain)
 - Nil/null safety: nil pointer dereference, missing nil checks, unsafe type assertions (use two-value form), nil map/slice writes
 - Error handling: swallowed errors, %v instead of %w, unchecked error returns, using values before checking errors

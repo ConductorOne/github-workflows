@@ -17,6 +17,10 @@ Prompt layers are additive:
 3. A repo-local `.claude/skills/ci-review.md` can add project-specific rules on top
    of the selected profile.
 
+In public repos the base prompt also checks the PR text, commits and added lines for customer,
+personal and internal data. Those findings are suggestions, and the report says where the data is
+without repeating it.
+
 Keep broadly shared connector criteria in the connector mixin. Use repo-local
 `ci-review.md` only for rules that are specific to one repo or a small set of repos.
 
