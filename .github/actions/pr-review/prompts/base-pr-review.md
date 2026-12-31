@@ -499,7 +499,15 @@ explicitly asks for those checks.
 Applies when `gh api repos/<repository> --jq .visibility` prints `public`, or when that lookup fails.
 In BOTH modes check the PR title and body, the branch name and commit messages
 (`gh pr view <pr_number> --repo <repository> --json headRefName,commits`), and every added line,
-fixtures and docs included, for:
+fixtures and docs included, for the data listed below.
+
+If that command lists more than one commit, you must also read the patch of each one with
+`gh api repos/<repository>/commits/<sha>`, even when the PR diff looks clean. The PR diff is net: data
+that one commit adds and a later one removes is not in it, but stays public in the history. Skip merge
+commits (more than one entry in `parents`). Report such data in the summary with the commit SHA, since
+it has no line to comment on.
+
+Look for:
 - A customer or prospect: a name, initials, domain or tenant host tied to their use of the product
   ("<company>'s sync fails", "requested by <company>")
 - A person's name together with the customer they work for, or a personal email address
